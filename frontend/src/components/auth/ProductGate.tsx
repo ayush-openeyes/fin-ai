@@ -1,9 +1,10 @@
 "use client";
 
 import { motion } from "framer-motion";
+import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { Loader2, Settings2, Zap } from "lucide-react";
-import { AUTH_GATE_ENABLED, useAuth } from "@/contexts/AuthContext";
+import { AUTH_GATE_ENABLED, KEYCLOAK_ENABLED, useAuth } from "@/contexts/AuthContext";
 import GoogleSignInButton from "./GoogleSignInButton";
 
 /** Wraps every product route — nothing behind it renders until the visitor
@@ -27,10 +28,31 @@ import GoogleSignInButton from "./GoogleSignInButton";
  * api/screening.py's module docstring on the backend side). */
 export default function ProductGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { status, errorMessage, notConfigured } = useAuth();
+  const { status, errorMessage, notConfigured, signInWithKeycloak } = useAuth();
+  const open = !AUTH_GATE_ENABLED || status === "signed-in" || pathname?.startsWith("/screening-agent/session/");
 
-  if (!AUTH_GATE_ENABLED || status === "signed-in" || pathname?.startsWith("/screening-agent/session/")) {
+  // With Keycloak on there is nothing to choose, so skip the card and go
+  // straight to SSO; a user arriving from Board is signed in silently. A
+  // failed attempt lands on /auth/callback (outside this gate), so this
+  // cannot loop.
+  useEffect(() => {
+    if (KEYCLOAK_ENABLED && !open && status === "signed-out") {
+      signInWithKeycloak(pathname || "/");
+    }
+  }, [open, status, pathname, signInWithKeycloak]);
+
+  if (open) {
     return <>{children}</>;
+  }
+
+  if (KEYCLOAK_ENABLED) {
+    return (
+      <div className="min-h-screen bg-zinc-50 flex items-center justify-center px-6 py-20">
+        <div className="flex items-center gap-2 text-sm text-zinc-500">
+          <Loader2 className="w-4 h-4 animate-spin" /> Signing you in with OpenEyes SSO…
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -47,7 +69,7 @@ export default function ProductGate({ children }: { children: React.ReactNode })
         </div>
         <h1 className="text-lg font-semibold text-zinc-900 mb-1.5">Sign in to continue</h1>
         <p className="text-sm text-zinc-500 mb-7 leading-relaxed">
-          Use your Google account to access AgenticFlow AI.
+          Use your Google account to access Fin AI.
         </p>
 
         {notConfigured ? (

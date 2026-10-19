@@ -3,15 +3,18 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import urlencode
 
 import jwt
 import requests
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
+from ..services import keycloak_service
 from .. import models
 
 logger = logging.getLogger(__name__)
@@ -123,6 +126,131 @@ def google_login(payload: GoogleLoginRequest, db: Session = Depends(get_db)):
         unique_user_count=unique_user_count,
         access_token=create_access_token(user),
     )
+
+
+# ── Keycloak SSO ────────────────────────────────────────────────────────────
+# GET /auth/kc/start → Keycloak (silent if an SSO session already exists, e.g.
+# when launched from Board) → GET /auth/kc/callback, which issues the same
+# local session JWT as Google sign-in and hands it to the frontend's
+# /auth/callback page in the URL fragment (fragments never reach a server log).
+
+_KC_STATE_COOKIE = "finai_kc_flow"
+_KC_FLOW_TTL = timedelta(minutes=10)
+
+
+def _frontend_url(path: str) -> str:
+    return f"{settings.FINAI_PUBLIC_URL.rstrip('/')}{path}"
+
+
+def _safe_return_to(value: Optional[str]) -> str:
+    # Only same-app relative paths: an absolute or protocol-relative URL here
+    # would turn sign-in into an open redirect.
+    if not value or not value.startswith("/") or value.startswith("//") or "\\" in value:
+        return "/"
+    return value
+
+
+def _callback_error(message: str) -> RedirectResponse:
+    resp = RedirectResponse(_frontend_url("/auth/callback#" + urlencode({"error": message})), status_code=302)
+    resp.delete_cookie(_KC_STATE_COOKIE, path="/")
+    return resp
+
+
+@router.get("/kc/start")
+def keycloak_start(return_to: Optional[str] = None):
+    state = secrets.token_urlsafe(24)
+    nonce = secrets.token_urlsafe(24)
+    verifier, challenge = keycloak_service.create_pkce_pair()
+    flow = jwt.encode(
+        {
+            "state": state,
+            "nonce": nonce,
+            "verifier": verifier,
+            "return_to": _safe_return_to(return_to),
+            "exp": datetime.now(timezone.utc) + _KC_FLOW_TTL,
+        },
+        _JWT_SIGNING_KEY,
+        algorithm=JWT_ALGORITHM,
+    )
+    resp = RedirectResponse(keycloak_service.build_auth_url(state, nonce, challenge), status_code=302)
+    # SameSite=Lax is sent on Keycloak's top-level redirect back to us.
+    resp.set_cookie(
+        _KC_STATE_COOKIE, flow, max_age=int(_KC_FLOW_TTL.total_seconds()),
+        httponly=True, samesite="lax", path="/",
+        secure=settings.FINAI_PUBLIC_URL.startswith("https://"),
+    )
+    return resp
+
+
+@router.get("/kc/callback")
+def keycloak_callback(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    if error:
+        return _callback_error(f"Keycloak sign-in was cancelled ({error}).")
+    try:
+        flow = jwt.decode(request.cookies.get(_KC_STATE_COOKIE, ""), _JWT_SIGNING_KEY, algorithms=[JWT_ALGORITHM])
+    except jwt.InvalidTokenError:
+        return _callback_error("Your sign-in attempt expired. Please try again.")
+    if not code or not state or not secrets.compare_digest(state, flow.get("state", "")):
+        return _callback_error("Sign-in state mismatch. Please try again.")
+
+    try:
+        tokens = keycloak_service.exchange_code(code, flow["verifier"])
+        if keycloak_service.id_token_nonce(tokens.get("id_token", "")) != flow.get("nonce"):
+            raise keycloak_service.KeycloakAuthError("Sign-in nonce mismatch.")
+        claims = keycloak_service.verify_access_token(tokens.get("access_token", ""))
+    except keycloak_service.KeycloakAuthError as exc:
+        logger.warning("[Auth] Keycloak sign-in failed: %s", exc)
+        return _callback_error(str(exc))
+
+    email = (claims.get("email") or "").strip().lower()
+    if not email:
+        return _callback_error("Your OpenEyes account has no email address.")
+    if not keycloak_service.has_access(claims):
+        logger.info("[Auth] %s denied: not in %s", email, settings.KEYCLOAK_REQUIRED_GROUP)
+        return _callback_error("Your account hasn't been given access to Fin AI. Ask an admin to grant it.")
+
+    name = claims.get("name") or claims.get("preferred_username")
+    user = db.query(models.User).filter(models.User.email == email).first()
+    now = datetime.now(timezone.utc)
+    if user is None:
+        user = models.User(
+            id=str(uuid.uuid4()), email=email, name=name,
+            role=keycloak_service.initial_role(claims),
+            login_count=1, last_login_at=now,
+        )
+        db.add(user)
+    else:
+        user.name = name or user.name
+        user.login_count = (user.login_count or 0) + 1
+        user.last_login_at = now
+    admin_emails = {e.strip().lower() for e in settings.HR_ADMIN_EMAILS.split(",") if e.strip()}
+    if email in admin_emails and user.role != models.HR_ADMIN:
+        user.role = models.HR_ADMIN
+        logger.info("[Auth] %s promoted to hr_admin via HR_ADMIN_EMAILS", email)
+    db.commit()
+
+    fragment = urlencode({
+        "token": create_access_token(user),
+        "email": user.email,
+        "name": user.name or "",
+        "count": db.query(models.User).count(),
+        "next": flow.get("return_to", "/"),
+    })
+    resp = RedirectResponse(_frontend_url("/auth/callback#" + fragment), status_code=302)
+    resp.delete_cookie(_KC_STATE_COOKIE, path="/")
+    return resp
+
+
+@router.get("/kc/logout")
+def keycloak_logout():
+    """Ends the shared OpenEyes SSO session, not just Fin AI's local one."""
+    return RedirectResponse(keycloak_service.logout_url(), status_code=302)
 
 
 @router.get("/stats")

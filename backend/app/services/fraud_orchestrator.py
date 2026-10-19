@@ -88,7 +88,7 @@ async def run_scan(
             yield {"type": "step", "step": step}
 
         # Stage 3: Resume authenticity and chronological feasibility
-        dob_val = extracted_identity.dob if extracted_identity else None
+        dob_val = extracted_identity.date_of_birth if extracted_identity else None
         resume_step, chronology_step = await asyncio.gather(
             asyncio.to_thread(
                 fraud_resume_authenticity.check_resume_authenticity, scan_id, text, file_path, content_type, extracted_identity

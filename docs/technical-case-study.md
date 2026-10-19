@@ -1,4 +1,4 @@
-# AgenticFlow — Technical Project Case Study
+# Fin AI — Technical Project Case Study
 
 > Interview reference document. All numbers below are either measured (cited with source) or explicitly labeled as estimated. Solo-built; no live paying customers — framed honestly as a portfolio-grade production system, not a funded startup.
 
@@ -16,7 +16,7 @@
 
 **Problem →** Two recurring enterprise pain points, solved on one backend: (1) employees and compliance officers can't quickly get a *trustworthy, source-cited* answer from large sets of policy documents, and manually cross-referencing PDFs doesn't scale; (2) first-round technical hiring (resume screening, fraud/authenticity checks, phone screening) is manual, slow, and inconsistent across recruiters.
 
-**Solution →** AgenticFlow: a single FastAPI/Next.js platform combining a hybrid-retrieval RAG engine that answers policy questions with document-level citations, and an agentic hiring pipeline (fraud detection → telephonic screening → JD-matched scoring → human approval gate) — both orchestrated through a shared, bounded LLM planner and a unified external-tool registry.
+**Solution →** Fin AI: a single FastAPI/Next.js platform combining a hybrid-retrieval RAG engine that answers policy questions with document-level citations, and an agentic hiring pipeline (fraud detection → telephonic screening → JD-matched scoring → human approval gate) — both orchestrated through a shared, bounded LLM planner and a unified external-tool registry.
 
 **Technology →** Hybrid dense+sparse (BM25) retrieval with Reciprocal Rank Fusion and adaptive CRAG/ARAG grading; dual-provider LLMs (Groq, Gemini) behind a hand-rolled circuit breaker; a deliberately non-open-ended "plan, validate, then execute" agent design over 13 external system connectors (Slack, Jira, GitHub, Salesforce, SAP, SharePoint, Teams, Google Workspace) and 9 internal domain tool modules; real speaker-verification ML (SpeechBrain ECAPA-TDNN); Langfuse LLMOps tracing.
 
@@ -30,7 +30,7 @@
 
 No live paying customers exist yet, so the numbers below are **estimated**, built on directly observable assumptions (documented in the platform's own eval runs, not invented). Where a number is measured rather than estimated, it's labeled explicitly.
 
-| Metric | Before (manual) | After (AgenticFlow) | Impact |
+| Metric | Before (manual) | After (Fin AI) | Impact |
 |---|---|---|---|
 | Policy Q&A | Manually search/skim PDFs, no citation trail | Cited, sourced answer in one query; correctness held at **8/9 (0.889)** on a 9-question eval set (measured, [source](#)) | Estimated: minutes → seconds per query, with an audit trail manual search doesn't produce |
 | First-round hiring screen | Recruiter manually reviews resume, calls candidate, scores subjectively | Fraud check → automated call → LLM JD-match score → human approval | Estimated: consistent, documented scoring criteria before a human ever spends review time |

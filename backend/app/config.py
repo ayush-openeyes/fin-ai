@@ -78,6 +78,22 @@ class Settings(BaseSettings):
     # frontend — used to reject ID tokens issued for a different app.
     GOOGLE_CLIENT_ID: str = ""
 
+    # OpenEyes Keycloak SSO (the realm Board and the other internal tools
+    # share). Empty KEYCLOAK_CLIENT_SECRET = not configured: the /auth/kc/*
+    # routes fail with a clear error and Google sign-in is unaffected. All
+    # endpoints use the public hostname because Keycloak's direct port is
+    # bound to the host's loopback, which a container cannot reach.
+    KEYCLOAK_ISSUER: str = "https://myopeneyes.com/auth/realms/openeyes"
+    KEYCLOAK_CLIENT_ID: str = "finai"
+    KEYCLOAK_CLIENT_SECRET: str = ""
+    # Membership in this Keycloak group is what grants access — the same group
+    # Board reads to decide whether to show the Fin AI tile.
+    KEYCLOAK_REQUIRED_GROUP: str = "/apps/finai"
+    # Public URL of the frontend (with any basePath, no trailing slash). The
+    # OIDC redirect_uri is derived from it, so it must match what is
+    # registered on the Keycloak client exactly.
+    FINAI_PUBLIC_URL: str = "http://200.141.8.130/finai"
+
     # Comma-separated list of allowed frontend origins in production (e.g. the
     # Vercel URL). Empty means "allow any origin" — fine for local dev, but
     # tightening this in render.yaml is what actually makes CORS_ORIGINS mean

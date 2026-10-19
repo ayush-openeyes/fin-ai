@@ -25,7 +25,15 @@ export const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
 // api/deps.py::get_current_user), so this must stay on in any deployed
 // environment — off here while the backend enforces auth would just mean a
 // signed-out visitor sees raw 401s instead of the sign-in prompt.
-export const AUTH_GATE_ENABLED = true;
+// NEXT_PUBLIC_AUTH_GATE_ENABLED=false (build time) hides it — only for a
+// deploy whose backend runs ENVIRONMENT=development, which accepts tokenless
+// requests as the dev admin user.
+export const AUTH_GATE_ENABLED = process.env.NEXT_PUBLIC_AUTH_GATE_ENABLED !== "false";
+
+// OpenEyes Keycloak SSO (shared with Board and the other internal tools).
+// Build-time switch; when on, the sign-in wall sends the visitor straight to
+// Keycloak instead of showing the Google button.
+export const KEYCLOAK_ENABLED = process.env.NEXT_PUBLIC_KEYCLOAK_ENABLED === "true";
 
 const GSI_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
 
@@ -41,6 +49,10 @@ interface AuthContextValue {
   notConfigured: boolean;
   gsiReady: boolean;
   signOut: () => void;
+  /** Full-page redirect into Keycloak; `returnTo` is an in-app path. */
+  signInWithKeycloak: (returnTo?: string) => void;
+  /** Called by /auth/callback with what the backend handed back. */
+  completeSsoSignIn: (user: AuthUser, uniqueUserCount: number, accessToken: string) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -149,11 +161,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setUniqueUserCount(null);
     setStatus("signed-out");
+    // Also end the shared SSO session, or the gate would sign the user
+    // straight back in on the next product page.
+    if (KEYCLOAK_ENABLED) window.location.assign(`${API_URL}/api/v1/auth/kc/logout`);
+  }, []);
+
+  const signInWithKeycloak = useCallback((returnTo?: string) => {
+    const params = new URLSearchParams({ return_to: returnTo || "/" });
+    window.location.assign(`${API_URL}/api/v1/auth/kc/start?${params}`);
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, user, uniqueUserCount, errorMessage, notConfigured, gsiReady, signOut }),
-    [status, user, uniqueUserCount, errorMessage, notConfigured, gsiReady, signOut],
+    () => ({
+      status, user, uniqueUserCount, errorMessage, notConfigured, gsiReady, signOut,
+      signInWithKeycloak, completeSsoSignIn: applySession,
+    }),
+    [status, user, uniqueUserCount, errorMessage, notConfigured, gsiReady, signOut, signInWithKeycloak, applySession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

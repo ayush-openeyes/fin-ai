@@ -59,7 +59,7 @@ def run_tests():
         },
         ("google_workspace_status", "get_google_integration_status"): {},
         ("background_verification", "verify_company_background"): {
-            "company_name": "AgenticFlow AI",
+            "company_name": "Fin AI",
             "location": "India"
         },
         ("whatsapp", "send_whatsapp_message"): {
