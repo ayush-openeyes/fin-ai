@@ -14,7 +14,7 @@ import { errorMessage, getMe, seedDemoPipeline, type Me, type UserRole } from "@
 import { useAuth } from "@/contexts/AuthContext";
 import { ProductMenu } from "@/components/layout/ProductMenu";
 import { TryFreeBanner } from "@/components/TryFreeBanner";
-import { TalentBrandMarkSvg } from "./indicators";
+import { BrandMark } from "@/components/BrandMark";
 import { cn } from "@/lib/utils";
 
 const ROLE_LABEL: Record<UserRole, string> = {
@@ -157,9 +157,7 @@ function ShellContent({ children }: { children: React.ReactNode }) {
             <ProductMenu />
 
             <Link href="/recruitment" className="flex min-w-0 items-center gap-2.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-white">
-                <TalentBrandMarkSvg className="h-4 w-4 text-blue-300" />
-              </span>
+              <BrandMark variant="dark" />
               <span className="truncate text-[15px] font-semibold tracking-tight text-zinc-900">Recruitment</span>
             </Link>
           </div>

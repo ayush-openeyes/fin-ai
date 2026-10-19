@@ -56,6 +56,13 @@ def process_query(request: Request, payload: QueryRequest, identity: LLMOpsIdent
     # their shared state with locks for retrieval.py's own internal
     # ThreadPoolExecutor, so genuine cross-request concurrency here isn't a
     # new hazard.
+    return run_query(payload, identity)
+
+
+def run_query(payload: QueryRequest, identity: LLMOpsIdentity):
+    """The /query pipeline minus the HTTP/rate-limit layer, for in-process
+    callers (agent_tools/rag_tools.py) that have no Starlette Request to give
+    slowapi's decorator."""
     _request_start = time.perf_counter()
     trace = new_trace(
         "/api/v1/query", payload.query, payload.document_id, payload.top_k,

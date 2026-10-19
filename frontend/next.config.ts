@@ -13,8 +13,13 @@ const backendTarget = (
     : "http://localhost:8000")
 ).replace(/\/+$/, "");
 
+// Optional sub-path mount (e.g. "/finai" behind a shared reverse proxy).
+// Empty by default, so root-hosted deploys (Vercel, local dev) are unchanged.
+const basePath = (process.env.NEXT_PUBLIC_BASE_PATH || "").replace(/\/+$/, "");
+
 const nextConfig: NextConfig = {
   output: "standalone",
+  ...(basePath ? { basePath } : {}),
   turbopack: {
     root: path.resolve(__dirname),
   },

@@ -13,19 +13,19 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "AgenticFlow AI — Enterprise AI Agent Orchestration Platform",
+  title: "Fin AI — Enterprise AI Agent Orchestration Platform",
   description:
-    "AgenticFlow AI automates enterprise policy extraction, orchestrates autonomous multi-agent reasoning, indexes document vectors with hybrid RAG, and executes deterministic actions across your organization.",
+    "Fin AI automates enterprise policy extraction, orchestrates autonomous multi-agent reasoning, indexes document vectors with hybrid RAG, and executes deterministic actions across your organization.",
   openGraph: {
-    title: "AgenticFlow AI — Enterprise AI Agent Orchestration Platform",
+    title: "Fin AI — Enterprise AI Agent Orchestration Platform",
     description:
       "Automate complex enterprise workflows with autonomous AI agents. Hybrid RAG, voice biometrics, fraud detection, and multi-agent orchestration — all in one platform.",
-    siteName: "AgenticFlow AI",
+    siteName: "Fin AI",
   },
   twitter: {
     card: "summary_large_image",
-    title: "AgenticFlow AI — Enterprise AI Agent Orchestration Platform",
-    description: "Autonomous multi-agent reasoning and enterprise orchestration by AgenticFlow AI.",
+    title: "Fin AI — Enterprise AI Agent Orchestration Platform",
+    description: "Autonomous multi-agent reasoning and enterprise orchestration by Fin AI.",
   },
 };
 

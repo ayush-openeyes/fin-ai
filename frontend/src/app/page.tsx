@@ -145,9 +145,10 @@ export default function LandingPage() {
       {/* ─── NAVIGATION ─── */}
       <nav className="fixed top-0 left-0 right-0 z-40 bg-white/90 backdrop-blur-md border-b border-zinc-200/80">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
-          <Link href="/" className="flex items-center group">
+          <Link href="/" className="flex items-center gap-2.5 group">
+            <BrandMark variant="dark" className="w-9 h-9" />
             <span className="font-extrabold text-[20px] tracking-tight text-zinc-900 font-sans">
-              AgenticFlow AI
+              Fin AI
             </span>
           </Link>
 
@@ -345,7 +346,7 @@ export default function LandingPage() {
           <SectionHeader
             badge="Agent Orchestrator"
             title="Every Agent, Mapped to What It Actually Does"
-            subtitle="From foundational retrieval engines to outcome-facing automation — the full roster powering AgenticFlow AI."
+            subtitle="From foundational retrieval engines to outcome-facing automation — the full roster powering Fin AI."
           />
         </div>
         <div className="max-w-[1360px] mx-auto px-6 mt-16">
@@ -362,7 +363,7 @@ export default function LandingPage() {
           <SectionHeader
             badge="The Math"
             title="What 100 first-round screenings actually cost"
-            subtitle="Compare the full manual process: sourcing, screening, coordination, and interviews against AgenticFlow AI."
+            subtitle="Compare the full manual process: sourcing, screening, coordination, and interviews against Fin AI."
           />
 
           <MathComparisonCard />
@@ -404,9 +405,10 @@ function SiteFooter() {
       <div className="max-w-6xl mx-auto px-6 py-16">
         <div className="grid lg:grid-cols-[280px_1fr] gap-12">
           <div>
-            <Link href="/" className="flex items-center mb-4">
+            <Link href="/" className="flex items-center gap-2.5 mb-4">
+              <BrandMark variant="light" className="w-9 h-9" />
               <span className="font-extrabold text-[20px] tracking-tight text-white font-sans">
-                AgenticFlow AI
+                Fin AI
               </span>
             </Link>
             <p className="text-[13px] text-zinc-400 leading-relaxed max-w-xs mb-5">
@@ -441,7 +443,7 @@ function SiteFooter() {
 
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mt-14 pt-6 border-t border-white/10">
           <p className="text-[12px] text-zinc-500 font-mono">
-            AgenticFlow AI · Autonomous AI Platform · © {new Date().getFullYear()}
+            Fin AI · Autonomous AI Platform · © {new Date().getFullYear()}
           </p>
           <button
             onClick={() => reopenCookieConsent()}
@@ -1684,7 +1686,7 @@ function MathComparisonCard() {
 
       <div className="relative">
         <div className="text-[11px] font-mono font-bold uppercase tracking-widest text-blue-100 mb-3">
-          Manual vs. AgenticFlow AI · {MATH_CANDIDATES} candidates
+          Manual vs. Fin AI · {MATH_CANDIDATES} candidates
         </div>
         <p className="text-[19px] sm:text-[26px] font-bold text-white mb-8 leading-snug">
           You spend <span className="line-through decoration-2 decoration-orange-200/80 text-orange-100">{inr(MATH_MANUAL_COST)}</span> doing this by hand.
@@ -1698,7 +1700,7 @@ function MathComparisonCard() {
           </div>
           <div className="p-5 rounded-2xl bg-white/15 ring-1 ring-white/25 shadow-lg shadow-black/10">
             <div className="text-2xl sm:text-3xl font-extrabold text-emerald-300 font-mono">{inr(MATH_AI_COST)}</div>
-            <div className="text-[13px] font-bold text-white mt-1.5">AgenticFlow AI cost</div>
+            <div className="text-[13px] font-bold text-white mt-1.5">Fin AI cost</div>
             <div className="text-[11px] text-blue-100/80 mt-0.5">Telephonic Agent + Screening Agent, end to end</div>
           </div>
           <div className="p-5 rounded-2xl bg-white/5 ring-1 ring-white/10">

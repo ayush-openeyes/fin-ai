@@ -68,8 +68,12 @@ def cost_summary(db) -> dict:
     now = datetime.now(timezone.utc)
     records = db.query(LLMCostRecord).all()
 
+    def _aware(ts: datetime) -> datetime:
+        # SQLite drops tzinfo; its CURRENT_TIMESTAMP default is UTC.
+        return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+
     def spend_since(start: datetime) -> float:
-        return sum(row.cost_usd or 0.0 for row in records if row.created_at and row.created_at >= start)
+        return sum(row.cost_usd or 0.0 for row in records if row.created_at and _aware(row.created_at) >= start)
 
     cfg = budget_config()
     warning_ratio = cfg.get("warning_ratio", 0.8)

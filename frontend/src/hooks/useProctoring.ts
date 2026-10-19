@@ -21,8 +21,10 @@ import { getApiBaseUrl } from "@/lib/apiConfig";
 // throw "Failed to fetch" in the browser whenever a firewall, ad-blocker, or corporate
 // proxy blocks third-party hosts, which took proctoring down entirely. Same-origin
 // static assets remove that failure mode.
-const WASM_BASE = "/mediapipe/wasm";
-const MODEL_URL = "/mediapipe/models/face_landmarker.task";
+// Plain asset URLs don't get Next's basePath applied, so prefix it by hand.
+const BASE_PATH = (process.env.NEXT_PUBLIC_BASE_PATH || "").replace(/\/+$/, "");
+const WASM_BASE = `${BASE_PATH}/mediapipe/wasm`;
+const MODEL_URL = `${BASE_PATH}/mediapipe/models/face_landmarker.task`;
 
 const NO_FACE_GRACE_MS = 3000; // spec: flag "no face" only after >3s
 const LOOKING_AWAY_GRACE_MS = 2500; // spec: flag "looking away" after >2-3s

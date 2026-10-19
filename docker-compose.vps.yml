@@ -1,0 +1,133 @@
+# VPS deploy at http://200.141.8.130/finai (shared host, nginx in front).
+# Separate from docker-compose.yml so local/standalone runs are untouched:
+#   - own compose project name, so container/volume/network names can't clash
+#   - app ports bound to 127.0.0.1 only (nginx is the sole public entry point)
+#   - redis/postgres publish no host ports (5433 is already used on this host)
+#   - memory caps, because the host runs many other services
+#   - sign-in is OpenEyes Keycloak SSO (realm "openeyes", client "finai"),
+#     the same realm Board uses; access = membership in the /apps/finai group,
+#     which is also what puts the Fin AI tile on a user's Board. Needs
+#     KEYCLOAK_CLIENT_SECRET in .env. Candidate interview links stay public.
+#
+#   docker compose -f docker-compose.vps.yml up -d --build
+name: finai
+
+x-backend-env: &backend-env
+  DATABASE_URL: sqlite:////app/data/policy_engine.db
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/0
+  EPISODIC_DATABASE_URL: postgresql+psycopg2://policy:policy@postgres:5432/policy_episodic
+  TESSERACT_CMD: /usr/bin/tesseract
+  ENVIRONMENT: production
+  FINAI_PUBLIC_URL: http://200.141.8.130/finai
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: policy_episodic
+      POSTGRES_USER: policy
+      POSTGRES_PASSWORD: policy
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U policy -d policy_episodic"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+    image: finai-backend:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      <<: *backend-env
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:8200:8000"
+    volumes:
+      - backend_uploads:/app/uploads
+      - backend_data:/app/data
+      - backend_hf_cache:/app/.cache/huggingface
+    mem_limit: 6g
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  celery-worker:
+    build:
+      context: ./backend
+    image: finai-backend:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      <<: *backend-env
+    command: celery -A app.worker:celery_app worker --loglevel=info --pool=solo --concurrency=1
+    volumes:
+      - backend_uploads:/app/uploads
+      - backend_data:/app/data
+      - backend_hf_cache:/app/.cache/huggingface
+    mem_limit: 4g
+    depends_on:
+      backend:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "celery", "-A", "app.worker:celery_app", "inspect", "ping", "--timeout", "5"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_BASE_PATH: /finai
+        NEXT_PUBLIC_AUTH_GATE_ENABLED: "true"
+        NEXT_PUBLIC_KEYCLOAK_ENABLED: "true"
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://200.141.8.130/finai}
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_CLIENT_ID:-}
+        BACKEND_URL: http://backend:8000
+    image: finai-frontend:latest
+    restart: unless-stopped
+    environment:
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:3200:3000"
+    mem_limit: 1g
+    depends_on:
+      - backend
+
+volumes:
+  redis_data:
+  postgres_data:
+  backend_uploads:
+  backend_data:
+  backend_hf_cache:
