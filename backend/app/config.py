@@ -371,6 +371,30 @@ class Settings(BaseSettings):
     SPEAKER_BASELINE_MIN_SECONDS: float = 10.0  # clean candidate speech needed before classifying
     SPEAKER_CLUSTER_THRESHOLD: float = 0.45     # unknown intervals this similar = same extra speaker
 
+    # Ingenium (the ATS) bridge — see docs/integration/ingenium.md. Ingenium
+    # owns jobs, candidates and stages; Fin AI runs the AI work it is asked to
+    # and reports the results back. Off by default and off means absent: the
+    # /integrations/ingenium routes answer 404 and no relay thread starts.
+    # Needs all three of ENABLED, SECRET and ORG_IDS to do anything at all.
+    INGENIUM_INTEGRATION_ENABLED: bool = False
+    # HMAC key, identical to Ingenium's FINAI_INTEGRATION_SECRET.
+    INGENIUM_INTEGRATION_SECRET: str = ""
+    # Comma-separated Ingenium organization ids whose events are accepted.
+    INGENIUM_ORG_IDS: str = ""
+    # Ingenium's webhook. From inside this container 127.0.0.1 is the
+    # container itself, and Ingenium listens on the host's loopback only, so
+    # this is normally the nginx URL: <host>/ingenium/api/v1/integrations/finai/events
+    INGENIUM_EVENTS_URL: str = ""
+    INGENIUM_SYNC_INTERVAL_SECONDS: int = 20
+    # Plain http:// is only ever sent to a loopback host unless this is set.
+    # The one sanctioned use: http://<this host's own public IP>/ingenium/...,
+    # which the kernel delivers locally (the IP is bound to lo), because no
+    # HTTPS vhost routes /ingenium/ today. See docs/integration/ingenium.md.
+    INGENIUM_ALLOW_PLAIN_HTTP: bool = False
+    # The platform user every Ingenium-initiated action is attributed to.
+    # A non-routable domain, so no Google or Keycloak sign-in can ever match it.
+    INGENIUM_SERVICE_USER_EMAIL: str = "ingenium-integration@system.invalid"
+
     model_config = SettingsConfigDict(
         env_file=("../.env", ".env"),
         env_file_encoding="utf-8",

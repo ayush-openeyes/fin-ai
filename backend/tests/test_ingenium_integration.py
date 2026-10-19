@@ -1,0 +1,542 @@
+"""The Ingenium bridge, Fin AI side: off means absent, signed requests only,
+jobs/stages mirrored, actions routed through the panel's own handlers, and
+results relayed back with retries.
+
+Runs against an in-memory SQLite database and a bare FastAPI app holding only
+the bridge router, so it touches neither the dev database nor the network.
+"""
+import base64
+import json
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app import models
+from app.config import settings
+from app.database import Base, get_db
+from app.integrations.ingenium import contract, relay
+from app.integrations.ingenium.models import (
+    LINK_APPLICATION,
+    LINK_JOB,
+    LINK_UPLOAD,
+    IngeniumInboundEvent,
+    IngeniumLink,
+    IngeniumOutbox,
+    IngeniumSyncState,
+)
+
+SECRET = "bridge-test-secret-0123456789abcdefghij"
+ORG = 7
+PDF = b"%PDF-1.4\n% test\n%%EOF\n"
+
+
+@pytest.fixture
+def db_factory():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(bind=engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    yield factory
+    engine.dispose()
+
+
+@pytest.fixture
+def bridge_on(monkeypatch):
+    monkeypatch.setattr(settings, "INGENIUM_INTEGRATION_ENABLED", True)
+    monkeypatch.setattr(settings, "INGENIUM_INTEGRATION_SECRET", SECRET)
+    monkeypatch.setattr(settings, "INGENIUM_ORG_IDS", str(ORG))
+    monkeypatch.setattr(settings, "INGENIUM_EVENTS_URL", "https://ingenium.test/events")
+    monkeypatch.setattr(settings, "INGENIUM_ALLOW_PLAIN_HTTP", False)
+    monkeypatch.setattr(settings, "FRONTEND_BASE_URL", "http://finai.test")
+
+
+@pytest.fixture
+def client(db_factory):
+    from app.api import ingenium_integration
+
+    app = FastAPI()
+    app.include_router(ingenium_integration.router, prefix="/api/v1")
+
+    def _db():
+        db = db_factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _db
+    return TestClient(app)
+
+
+URL = "/api/v1/integrations/ingenium/events"
+
+
+def post(client, event, secret=SECRET, direction=contract.TO_FINAI):
+    body = json.dumps(event).encode()
+    headers = contract.signed_headers(secret, direction, body, event.get("event_id", "x"))
+    return client.post(URL, content=body, headers=headers)
+
+
+def job_event(job_id=11, title="Backend Engineer", status="open", event_id=None):
+    return {
+        "event_id": event_id or f"job:{job_id}:{uuid.uuid4().hex}",
+        "event_type": "job.upserted",
+        "organization_id": ORG,
+        "data": {"job": {
+            "id": job_id, "title": title, "department": "Eng", "location": "Pune",
+            "description": "Build APIs", "requirements": ["Python", "SQL"], "status": status,
+        }},
+    }
+
+
+def action_event(action, application_id=21, resume=PDF, event_id=None):
+    data = {
+        "action": action, "application_id": application_id, "finai_application_id": None,
+        "requested_by": "hr@acme.example",
+        "job": job_event()["data"]["job"],
+        "candidate": {"id": 5, "full_name": "Dana Lee", "email": "dana@x.example", "phone": ""},
+    }
+    if resume is not None:
+        data["resume"] = {"filename": "dana.pdf", "content_type": "application/pdf",
+                          "data_b64": base64.b64encode(resume).decode()}
+    return {"event_id": event_id or f"action:{uuid.uuid4().hex}", "event_type": "action.requested",
+            "organization_id": ORG, "data": data}
+
+
+def make_linked_application(db, stage=models.STAGE_APPLIED, external_id=21):
+    role = models.Role(id=str(uuid.uuid4()), title=f"Role {uuid.uuid4().hex[:6]}", status="open")
+    cand = models.Candidate(id=str(uuid.uuid4()), email="dana@x.example", name="Dana Lee")
+    db.add_all([role, cand])
+    db.flush()
+    app = models.Application(
+        id=str(uuid.uuid4()), candidate_id=cand.id, job_id=role.id, stage=stage,
+        ats_score=81, match_score=40,
+        score_provenance={"ats_score": {"status": "computed", "source": "llm"},
+                          "match_score": {"status": "degraded", "source": "deterministic"}},
+        analysis_status="completed",
+    )
+    db.add(app)
+    db.add(IngeniumLink(entity_type=LINK_APPLICATION, external_org_id=ORG, external_id=external_id, local_id=app.id))
+    db.commit()
+    db.refresh(app)
+    db.expunge(app)  # usable after the session closes; tests read ids only
+    return app
+
+
+# ── Off means absent; signatures ─────────────────────────────────────────
+
+def test_everything_404s_when_bridge_is_off(client, monkeypatch):
+    monkeypatch.setattr(settings, "INGENIUM_INTEGRATION_ENABLED", False)
+    assert post(client, job_event()).status_code == 404
+    assert client.get("/api/v1/integrations/ingenium/status").status_code == 404
+
+
+def test_enabled_without_secret_or_orgs_is_still_off(client, monkeypatch):
+    monkeypatch.setattr(settings, "INGENIUM_INTEGRATION_ENABLED", True)
+    monkeypatch.setattr(settings, "INGENIUM_INTEGRATION_SECRET", "")
+    monkeypatch.setattr(settings, "INGENIUM_ORG_IDS", str(ORG))
+    assert post(client, job_event(), secret="").status_code == 404
+    monkeypatch.setattr(settings, "INGENIUM_INTEGRATION_SECRET", SECRET)
+    monkeypatch.setattr(settings, "INGENIUM_ORG_IDS", "")
+    assert post(client, job_event()).status_code == 404
+
+
+def test_bad_or_reflected_signatures_are_refused(client, bridge_on):
+    assert post(client, job_event(), secret="wrong").status_code == 401
+    # A request signed for the other direction cannot be replayed here.
+    assert post(client, job_event(), direction=contract.TO_INGENIUM).status_code == 401
+    body = json.dumps(job_event()).encode()
+    stale = int(time.time()) - contract.MAX_SKEW_SECONDS - 5
+    headers = {contract.TIMESTAMP_HEADER: str(stale),
+               contract.SIGNATURE_HEADER: contract.sign(SECRET, contract.TO_FINAI, stale, body)}
+    assert client.post(URL, content=body, headers=headers).status_code == 401
+
+
+def test_unlisted_org_is_refused(client, bridge_on):
+    event = job_event()
+    event["organization_id"] = ORG + 1
+    assert post(client, event).status_code == 404
+
+
+# ── Jobs ─────────────────────────────────────────────────────────────────
+
+def test_job_upsert_creates_updates_and_dedupes(client, bridge_on, db_factory):
+    event = job_event(event_id="job:11:1")
+    assert post(client, event).json()["status"] == "ok"
+    assert post(client, event).json()["status"] == "duplicate"
+    db = db_factory()
+    link = db.query(IngeniumLink).filter_by(entity_type=LINK_JOB, external_id=11).one()
+    role = db.get(models.Role, link.local_id)
+    assert role.title == "Backend Engineer" and role.status == "open"
+    assert "Requirements:\n- Python\n- SQL" in role.jd_text
+    db.close()
+
+    assert post(client, job_event(title="Senior Backend Engineer", status="closed")).status_code == 200
+    db = db_factory()
+    role = db.get(models.Role, link.local_id)
+    assert role.title == "Senior Backend Engineer" and role.status == "closed"
+    assert db.query(models.Role).count() == 1
+    db.close()
+
+
+def test_job_title_clash_gets_a_stable_suffix(client, bridge_on, db_factory):
+    db = db_factory()
+    db.add(models.Role(id="existing", title="Backend Engineer"))
+    db.commit()
+    db.close()
+    assert post(client, job_event(job_id=12)).status_code == 200
+    db = db_factory()
+    titles = sorted(r.title for r in db.query(models.Role).all())
+    assert titles == ["Backend Engineer", "Backend Engineer (Ingenium #12)"]
+    assert db.get(models.Role, "existing").jd_text is None  # someone else's role untouched
+    db.close()
+
+
+# ── Actions ──────────────────────────────────────────────────────────────
+
+def test_analyze_queues_the_real_upload_pipeline(client, bridge_on, db_factory, monkeypatch, tmp_path):
+    from app.api import recruitment
+
+    dispatched = []
+    monkeypatch.setattr(recruitment, "RESUME_DIR", str(tmp_path))
+    monkeypatch.setattr(recruitment, "_dispatch", lambda db, upload: dispatched.append(upload.id) or True)
+
+    response = post(client, action_event("analyze"))
+    assert response.status_code == 200, response.text
+    upload_id = response.json()["upload_id"]
+    assert dispatched == [upload_id]
+
+    db = db_factory()
+    upload = db.get(models.ResumeUpload, upload_id)
+    assert upload.status == "queued"
+    with open(upload.stored_path, "rb") as fh:
+        assert fh.read() == PDF
+    assert db.query(IngeniumLink).filter_by(entity_type=LINK_UPLOAD, external_id=21).one().local_id == upload_id
+    batch = db.get(models.ResumeBatch, upload.batch_id)
+    service_user = db.get(models.User, batch.uploaded_by)
+    assert service_user.email == settings.INGENIUM_SERVICE_USER_EMAIL
+    assert service_user.role == models.HR_ADMIN
+    db.close()
+
+
+def test_rejected_action_leaves_no_marker_so_it_can_be_retried(client, bridge_on, db_factory, monkeypatch, tmp_path):
+    from app.api import recruitment
+
+    monkeypatch.setattr(recruitment, "RESUME_DIR", str(tmp_path))
+    monkeypatch.setattr(recruitment, "_dispatch", lambda db, upload: True)
+    event = action_event("analyze", resume=b"not a pdf", event_id="action:retry-me")
+    response = post(client, event)
+    assert response.status_code == 422 and "PDF" in response.text
+    db = db_factory()
+    assert db.get(IngeniumInboundEvent, "action:retry-me") is None
+    assert db.query(models.ResumeUpload).count() == 0
+    db.close()
+
+
+def test_follow_up_actions_need_a_linked_application(client, bridge_on):
+    response = post(client, action_event("fraud_scan", resume=None))
+    assert response.status_code == 409
+
+
+def test_fraud_scan_goes_through_the_panel_handler(client, bridge_on, db_factory, monkeypatch):
+    from app.api import recruitment
+
+    db = db_factory()
+    app = make_linked_application(db)
+    db.close()
+    calls = []
+
+    def fake_scan(application_id, db, user):
+        calls.append((application_id, user.email))
+        return {"id": "scan-1", "status": "scanning"}
+
+    monkeypatch.setattr(recruitment, "trigger_fraud_scan", fake_scan)
+    response = post(client, action_event("fraud_scan", resume=None))
+    assert response.status_code == 200, response.text
+    assert response.json()["fraud_scan_id"] == "scan-1"
+    assert calls == [(app.id, settings.INGENIUM_SERVICE_USER_EMAIL)]
+
+    def refuses(application_id, db, user):
+        raise HTTPException(status_code=409, detail="This candidate has no resume to scan.")
+
+    monkeypatch.setattr(recruitment, "trigger_fraud_scan", refuses)
+    refused = post(client, action_event("fraud_scan", resume=None))
+    assert refused.status_code == 409 and "no resume" in refused.text
+
+
+# ── Stage mirroring ──────────────────────────────────────────────────────
+
+def stage_event(stage, application_id=21):
+    return {"event_id": f"stage:{uuid.uuid4().hex}", "event_type": "application.stage_changed",
+            "organization_id": ORG,
+            "data": {"application_id": application_id, "finai_application_id": "x", "stage": stage}}
+
+
+def test_stage_is_mirrored_with_an_attributed_timeline_entry(client, bridge_on, db_factory):
+    db = db_factory()
+    app = make_linked_application(db)
+    db.close()
+    assert post(client, stage_event("Interview")).json()["status"] == "mirrored"
+    db = db_factory()
+    assert db.get(models.Application, app.id).stage == models.STAGE_INTERVIEW
+    activity = db.query(models.CandidateActivity).filter_by(application_id=app.id).one()
+    assert activity.payload["source"] == "ingenium"
+    assert activity.actor_type == "hr"
+    db.close()
+
+
+def test_equivalent_finer_stage_is_left_alone(client, bridge_on, db_factory):
+    db = db_factory()
+    app = make_linked_application(db, stage=models.STAGE_SHORTLISTED)
+    db.close()
+    assert post(client, stage_event("Screening")).json()["status"] == "unchanged"
+    db = db_factory()
+    assert db.get(models.Application, app.id).stage == models.STAGE_SHORTLISTED
+    db.close()
+
+
+def test_stage_for_unlinked_application_is_ignored(client, bridge_on):
+    assert post(client, stage_event("Interview", application_id=999)).json()["status"] == "ignored"
+
+
+def test_stage_while_processing_is_retried_not_dropped(client, bridge_on, db_factory):
+    db = db_factory()
+    make_linked_application(db, stage=models.STAGE_PROCESSING)
+    db.close()
+    event = stage_event("Interview")
+    assert post(client, event).status_code == 503
+    db = db_factory()
+    assert db.get(IngeniumInboundEvent, event["event_id"]) is None
+    db.close()
+
+
+# ── Relay ────────────────────────────────────────────────────────────────
+
+def test_finished_upload_becomes_a_link_and_a_linked_event(bridge_on, db_factory):
+    db = db_factory()
+    app = make_linked_application(db, external_id=99)  # some other linked app, unrelated
+    db.query(IngeniumLink).delete()
+    upload = models.ResumeUpload(id="up-1", batch_id="b", job_id=app.job_id, original_filename="d.pdf",
+                                 status="parsed", application_id=app.id, candidate_id=app.candidate_id)
+    db.add(upload)
+    db.add(IngeniumLink(entity_type=LINK_UPLOAD, external_org_id=ORG, external_id=21, local_id="up-1"))
+    db.commit()
+
+    assert relay.resolve_uploads(db) == 1
+    assert relay.resolve_uploads(db) == 0  # idempotent
+    link = db.query(IngeniumLink).filter_by(entity_type=LINK_APPLICATION, external_id=21).one()
+    assert link.local_id == app.id
+    assert db.query(IngeniumLink).filter_by(entity_type=LINK_UPLOAD).count() == 0
+    row = db.query(IngeniumOutbox).one()
+    data = row.payload["data"]
+    assert row.event_type == "application.linked"
+    assert data["ingenium_application_id"] == 21 and data["finai_application_id"] == app.id
+    assert data["snapshot"]["scores"]["ats_score"]["status"] == "computed"
+    assert data["snapshot"]["scores"]["match_score"]["status"] == "degraded"
+    assert data["finai_url"] == f"http://finai.test/recruitment/jobs/{app.job_id}/candidates/{app.id}"
+    db.close()
+
+
+def test_failed_upload_is_reported(bridge_on, db_factory):
+    db = db_factory()
+    db.add(models.ResumeUpload(id="up-2", batch_id="b", job_id="j", original_filename="d.pdf",
+                               status="failed", error="No readable text", attempts=1))
+    db.add(IngeniumLink(entity_type=LINK_UPLOAD, external_org_id=ORG, external_id=21, local_id="up-2"))
+    db.commit()
+    assert relay.resolve_uploads(db) == 1
+    row = db.query(IngeniumOutbox).one()
+    assert row.event_type == "analysis.failed" and "No readable text" in row.payload["data"]["error"]
+    db.close()
+
+
+def test_activity_is_forwarded_once_and_mirrors_are_not_echoed(bridge_on, db_factory):
+    db = db_factory()
+    app = make_linked_application(db)
+    past = datetime.now(timezone.utc) - timedelta(minutes=5)
+    db.add(IngeniumSyncState(key=relay.CURSOR_ACTIVITY, cursor_ts=past - timedelta(minutes=1), cursor_id=""))
+    db.add_all([
+        models.CandidateActivity(id="a1", candidate_id=app.candidate_id, application_id=app.id,
+                                 event_type="candidate.fraud_scanned", actor_type="ai",
+                                 summary="Fraud scan completed — status: complete", payload={}, created_at=past),
+        models.CandidateActivity(id="a2", candidate_id=app.candidate_id, application_id=app.id,
+                                 event_type="candidate.interview_stage", actor_type="hr",
+                                 summary="Stage set in Ingenium", payload={"source": "ingenium"},
+                                 created_at=past + timedelta(seconds=1)),
+        models.CandidateActivity(id="a3", candidate_id=app.candidate_id, application_id=None,
+                                 event_type="candidate.created", actor_type="system",
+                                 summary="unlinked", payload={}, created_at=past),
+    ])
+    db.commit()
+    assert relay.forward_activity(db) == 1
+    assert relay.forward_activity(db) == 0
+    row = db.query(IngeniumOutbox).one()
+    assert row.event_id == "finai:activity:a1"
+    assert row.payload["data"]["activity"]["summary"].startswith("Fraud scan completed")
+    db.close()
+
+
+class FakeHttp:
+    def __init__(self, status=200, text='{"status": "ok"}'):
+        self.status, self.text, self.requests = status, text, []
+
+    def post(self, url, data, headers, timeout, allow_redirects=True):
+        assert allow_redirects is False, "signed bodies must never follow a redirect"
+        self.requests.append((url, data, headers))
+        return type("R", (), {"status_code": self.status, "text": self.text})()
+
+
+def test_delivery_signs_retries_and_gives_up(bridge_on, db_factory):
+    db = db_factory()
+    relay.enqueue(db, ORG, "finai:e1", "candidate.fraud_scanned", {"ingenium_application_id": 21})
+    db.commit()
+    db.close()
+
+    down = FakeHttp(503, "maintenance")
+    assert relay.dispatch_once(db_factory, down) == 0
+    db = db_factory()
+    row = db.query(IngeniumOutbox).one()
+    assert row.status == "pending" and row.attempts == 1 and "503" in row.last_error
+    db.close()
+    assert relay.dispatch_once(db_factory, down) == 0  # backoff: not due yet
+    assert len(down.requests) == 1
+
+    db = db_factory()
+    row = db.query(IngeniumOutbox).one()
+    row.next_attempt_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db.commit()
+    db.close()
+    up = FakeHttp(200)
+    assert relay.dispatch_once(db_factory, up) == 1
+    url, body, headers = up.requests[0]
+    assert url == "https://ingenium.test/events"
+    assert contract.verify(SECRET, contract.TO_INGENIUM, headers[contract.TIMESTAMP_HEADER],
+                           headers[contract.SIGNATURE_HEADER], body)
+    assert json.loads(body)["organization_id"] == ORG
+
+    db = db_factory()
+    relay.enqueue(db, ORG, "finai:e2", "candidate.fraud_scanned", {"ingenium_application_id": 404})
+    db.commit()
+    db.close()
+    relay.dispatch_once(db_factory, FakeHttp(404, "Unknown application"))
+    db = db_factory()
+    assert db.query(IngeniumOutbox).filter_by(event_id="finai:e2").one().status == "dead"
+    db.close()
+
+
+def test_relay_does_not_start_unless_fully_configured(monkeypatch, db_factory):
+    monkeypatch.setattr(settings, "INGENIUM_INTEGRATION_ENABLED", True)
+    monkeypatch.setattr(settings, "INGENIUM_INTEGRATION_SECRET", "")
+    assert relay.start_relay(db_factory) is None
+
+
+def test_contract_matches_ingenium_copy():
+    """The two copies are kept in sync by hand; the stage maps are what
+    would silently corrupt data if they drifted, so pin them here."""
+    assert contract.CONTRACT_VERSION == "1"
+    for stage, finai_stage in contract.INGENIUM_TO_FINAI_STAGE.items():
+        assert contract.FINAI_TO_INGENIUM_STAGE[finai_stage] == stage
+    assert set(contract.FINAI_TO_INGENIUM_STAGE) == set(models.ALL_STAGES) | {models.STAGE_PROCESSING}
+
+
+# ── Review fixes ─────────────────────────────────────────────────────────
+
+def test_short_secret_keeps_the_bridge_off(client, bridge_on, monkeypatch):
+    monkeypatch.setattr(settings, "INGENIUM_INTEGRATION_SECRET", "x" * 31)
+    assert post(client, job_event(), secret="x" * 31).status_code == 404
+
+
+def test_stale_stage_is_not_applied(client, bridge_on, db_factory):
+    db = db_factory()
+    app = make_linked_application(db)
+    db.close()
+    newer = stage_event("Interview")
+    newer["data"]["version"] = 200
+    older = stage_event("Rejected")
+    older["data"]["version"] = 100
+    assert post(client, newer).json()["status"] == "mirrored"
+    assert post(client, older).json()["status"] == "stale"
+    db = db_factory()
+    assert db.get(models.Application, app.id).stage == models.STAGE_INTERVIEW
+    db.close()
+
+
+def test_stale_job_update_is_not_applied(client, bridge_on, db_factory):
+    newer = job_event(title="Staff Engineer")
+    newer["data"]["version"] = 200
+    older = job_event(title="Junior Engineer")
+    older["data"]["version"] = 100
+    assert post(client, newer).status_code == 200
+    assert post(client, older).status_code == 200
+    db = db_factory()
+    assert [r.title for r in db.query(models.Role).all()] == ["Staff Engineer"]
+    db.close()
+
+
+def test_analyze_does_not_overwrite_a_newer_job_or_double_queue(client, bridge_on, db_factory, monkeypatch, tmp_path):
+    from app.api import recruitment
+
+    monkeypatch.setattr(recruitment, "RESUME_DIR", str(tmp_path))
+    monkeypatch.setattr(recruitment, "_dispatch", lambda db, upload: True)
+    newer = job_event(title="Staff Engineer")
+    newer["data"]["version"] = 200
+    assert post(client, newer).status_code == 200
+    # The action carries the job as it was when clicked ("Backend Engineer").
+    assert post(client, action_event("analyze")).status_code == 200
+    db = db_factory()
+    assert [r.title for r in db.query(models.Role).all()] == ["Staff Engineer"]
+    db.close()
+    # Still queued: a second analyze is refused instead of re-running the LLM.
+    again = post(client, action_event("analyze"))
+    assert again.status_code == 409 and "already analysing" in again.text
+
+
+def test_delivery_requires_an_ack_and_a_safe_url(bridge_on, db_factory, monkeypatch):
+    db = db_factory()
+    relay.enqueue(db, ORG, "finai:ack", "candidate.fraud_scanned", {"ingenium_application_id": 21})
+    db.commit()
+    db.close()
+
+    # 200 with another app's HTML page (a misrouted URL) is not a delivery.
+    assert relay.dispatch_once(db_factory, FakeHttp(200, "<!doctype html><html></html>")) == 0
+    db = db_factory()
+    row = db.query(IngeniumOutbox).one()
+    assert row.status == "pending" and "acknowledgement" in row.last_error
+    row.next_attempt_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db.commit()
+    db.close()
+
+    # Plain http to a non-loopback host is refused without sending or burning an attempt.
+    monkeypatch.setattr(settings, "INGENIUM_EVENTS_URL", "http://200.141.8.130/ingenium/api/v1/x")
+    http = FakeHttp()
+    assert relay.dispatch_once(db_factory, http) == 0 and http.requests == []
+    db = db_factory()
+    assert db.query(IngeniumOutbox).one().attempts == 1
+    db.close()
+
+    # ...unless explicitly allowed (the host-local IP case in the runbook).
+    monkeypatch.setattr(settings, "INGENIUM_ALLOW_PLAIN_HTTP", True)
+    assert relay.dispatch_once(db_factory, http) == 1
+
+
+def test_concurrent_duplicate_action_is_a_duplicate_not_a_500(bridge_on, db_factory, monkeypatch):
+    from app.integrations.ingenium import service
+
+    db = db_factory()
+    db.add(IngeniumInboundEvent(event_id="action:race", event_type="action.requested"))
+    db.commit()
+    db.close()
+    # Simulate the race: the pre-check misses the row another worker just wrote.
+    monkeypatch.setattr(service, "already_applied", lambda db, event_id: False)
+    db = db_factory()
+    result = service.apply_event(db, action_event("fraud_scan", resume=None, event_id="action:race"))
+    assert result == {"status": "duplicate"}
+    db.close()
+

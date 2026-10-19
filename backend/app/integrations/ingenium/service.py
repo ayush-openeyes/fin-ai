@@ -1,0 +1,391 @@
+"""Apply one event Ingenium sent to Fin AI.
+
+Nothing here re-implements recruitment logic. Each action goes through the
+same code a recruiter's click in Fin AI's own panel does — the resume upload
+pipeline, trigger_fraud_scan, send_screening_invite — attributed to a
+dedicated service user, so every guard those paths already enforce (closed
+jobs, duplicate scans, one live screening session, the activity timeline)
+applies unchanged.
+
+Ingenium is the system of record for the candidate's stage; a stage it sends
+is mirrored onto the linked Fin AI application. Fin AI never sends a stage
+back as a decision, only results for a person in Ingenium to act on.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import logging
+import os
+import uuid
+from typing import Any, Dict, Optional
+
+from fastapi import HTTPException
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ... import models
+from ...config import settings
+from ...models import Application, ResumeBatch, ResumeUpload, Role, User
+from ...services import recruitment_service as rs
+from ...services.upload_safety import MAX_UPLOAD_BYTES, safe_filename
+from . import contract
+from .models import (
+    LINK_APPLICATION,
+    LINK_JOB,
+    LINK_UPLOAD,
+    IngeniumInboundEvent,
+    IngeniumLink,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class Rejected(Exception):
+    """A well-formed event that cannot apply. 4xx statuses tell Ingenium not
+    to retry; anything else surfaces as a 5xx and is retried."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+def allowed_org_ids() -> frozenset:
+    return frozenset(int(p) for p in settings.INGENIUM_ORG_IDS.split(",") if p.strip().isdigit())
+
+
+#: A shorter secret is treated as unset: an HMAC key is only as strong as its
+#: length, and a placeholder like "changeme" must not switch the bridge on.
+MIN_SECRET_LENGTH = 32
+
+
+def is_active() -> bool:
+    return bool(
+        settings.INGENIUM_INTEGRATION_ENABLED
+        and len(settings.INGENIUM_INTEGRATION_SECRET or "") >= MIN_SECRET_LENGTH
+        and allowed_org_ids()
+    )
+
+
+def events_url_allowed() -> bool:
+    """https:// anywhere; http:// only to loopback unless explicitly allowed."""
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(settings.INGENIUM_EVENTS_URL or "")
+    if parsed.scheme == "https":
+        return True
+    if parsed.scheme != "http":
+        return False
+    return settings.INGENIUM_ALLOW_PLAIN_HTTP or parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+
+
+# ── Links ────────────────────────────────────────────────────────────────
+
+def get_link(db: Session, entity: str, org_id: int, external_id: int) -> Optional[IngeniumLink]:
+    return db.query(IngeniumLink).filter(
+        IngeniumLink.entity_type == entity,
+        IngeniumLink.external_org_id == org_id,
+        IngeniumLink.external_id == external_id,
+    ).first()
+
+
+def set_link(db: Session, entity: str, org_id: int, external_id: int, local_id: str) -> IngeniumLink:
+    link = get_link(db, entity, org_id, external_id)
+    if link is None:
+        link = IngeniumLink(entity_type=entity, external_org_id=org_id, external_id=external_id, local_id=local_id)
+        db.add(link)
+    else:
+        link.local_id = local_id
+    db.flush()
+    return link
+
+
+# ── Service user ─────────────────────────────────────────────────────────
+
+def service_user(db: Session) -> User:
+    email = settings.INGENIUM_SERVICE_USER_EMAIL
+    user = db.query(User).filter(User.email == email).first()
+    if user is None:
+        user = User(id=str(uuid.uuid4()), email=email, name="Ingenium (integration)", role=models.HR_ADMIN)
+        db.add(user)
+        db.flush()
+    return user
+
+
+# ── Jobs ─────────────────────────────────────────────────────────────────
+
+def _jd_text(job: Dict[str, Any]) -> str:
+    parts = [str(job.get("description") or "").strip()]
+    requirements = [str(r).strip() for r in (job.get("requirements") or []) if str(r).strip()]
+    if requirements:
+        parts.append("Requirements:\n" + "\n".join(f"- {r}" for r in requirements))
+    return "\n\n".join(p for p in parts if p)
+
+
+def _free_title(db: Session, wanted: str, job_id: int, keep_role_id: Optional[str]) -> str:
+    """roles.title is globally unique here (the agents key roles by title), so
+    an Ingenium job whose title is already taken gets a stable suffix rather
+    than overwriting or colliding with someone else's role."""
+    for title in (wanted, f"{wanted} (Ingenium #{job_id})"):
+        clash = db.query(Role).filter(Role.title == title).first()
+        if clash is None or clash.id == keep_role_id:
+            return title
+    return f"{wanted} (Ingenium #{job_id}-{uuid.uuid4().hex[:6]})"
+
+
+def _version(data: Dict[str, Any]) -> Optional[int]:
+    try:
+        return int(data["version"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _is_stale(link: Optional[IngeniumLink], version: Optional[int]) -> bool:
+    """An event older than what this link already applied. Events without a
+    version (older senders) are never treated as stale."""
+    return bool(link and version is not None and link.last_version is not None and version <= link.last_version)
+
+
+def upsert_job(
+    db: Session, org_id: int, job: Dict[str, Any], *, version: Optional[int] = None,
+    update_existing: bool = True,
+) -> Role:
+    """Create or update the Fin AI role mirroring an Ingenium job.
+
+    ``update_existing=False`` only creates: an action carries a snapshot of the
+    job from when it was clicked, which must not overwrite a newer
+    ``job.upserted`` that has already been applied.
+    """
+    try:
+        job_id = int(job["id"])
+        title = str(job["title"]).strip()[:200]
+    except (KeyError, TypeError, ValueError):
+        raise Rejected(422, "job.id and job.title are required")
+    if not title:
+        raise Rejected(422, "job.title is required")
+    status = job.get("status") if job.get("status") in ("draft", "open", "closed") else "draft"
+
+    link = get_link(db, LINK_JOB, org_id, job_id)
+    role = db.get(Role, link.local_id) if link else None
+    if role is not None and (not update_existing or _is_stale(link, version)):
+        return role
+    if role is None:
+        role = Role(id=str(uuid.uuid4()), title=_free_title(db, title, job_id, None))
+        db.add(role)
+        db.flush()
+        link = set_link(db, LINK_JOB, org_id, job_id, role.id)
+    elif role.title != title and not role.title.startswith(f"{title} (Ingenium #"):
+        role.title = _free_title(db, title, job_id, role.id)
+    role.department = job.get("department") or None
+    role.location = job.get("location") or None
+    role.description = job.get("description") or None
+    role.jd_text = _jd_text(job) or role.jd_text
+    role.status = status
+    if version is not None and link is not None:
+        link.last_version = version
+    db.flush()
+    return role
+
+
+# ── Stage mirroring ──────────────────────────────────────────────────────
+
+def mirror_stage(db: Session, org_id: int, data: Dict[str, Any], event_id: str) -> str:
+    try:
+        external_id = int(data["application_id"])
+    except (KeyError, TypeError, ValueError):
+        raise Rejected(422, "application_id is required")
+    target = contract.INGENIUM_TO_FINAI_STAGE.get(str(data.get("stage")))
+    if target is None:
+        raise Rejected(422, f"Unknown Ingenium stage {data.get('stage')!r}")
+    link = get_link(db, LINK_APPLICATION, org_id, external_id)
+    app = db.get(Application, link.local_id) if link else None
+    if app is None:
+        return "ignored"  # Fin AI has never analysed this application
+    version = _version(data)
+    if _is_stale(link, version):
+        return "stale"  # a newer Ingenium stage was already applied
+    if app.stage == models.STAGE_PROCESSING:
+        # The resume pipeline still owns it. Not recorded as applied: a 503
+        # makes Ingenium retry with backoff until the pipeline lets go.
+        raise Rejected(503, "Fin AI is still processing this application's resume")
+    if version is not None:
+        link.last_version = version
+    if contract.FINAI_TO_INGENIUM_STAGE.get(app.stage) == data.get("stage"):
+        return "unchanged"  # e.g. Fin AI's SHORTLISTED already reads as Ingenium's Screening
+
+    current = app.stage
+    moved = db.execute(
+        update(Application).where(Application.id == app.id, Application.stage == current)
+        .values(stage=target).execution_options(synchronize_session="fetch")
+    )
+    if moved.rowcount != 1:
+        raise Rejected(503, "Application changed concurrently; retry")
+    app.stage = target
+    rs.record_activity(
+        db, candidate_id=app.candidate_id, application_id=app.id, job_id=app.job_id,
+        event_type=rs._STAGE_EVENT.get(target, "candidate.stage_changed"),
+        summary=f"Stage set to {rs._STAGE_LABEL.get(target, target)} in Ingenium",
+        actor_type=rs.ACTOR_HR, actor_user_id=service_user(db).id,
+        payload={"from": current, "to": target, "source": "ingenium"},
+        dedupe_key=f"ingenium:{event_id}",
+    )
+    return "mirrored"
+
+
+# ── Actions ──────────────────────────────────────────────────────────────
+
+def _analyze(db: Session, org_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
+    from ...api.recruitment import RESUME_DIR, _dispatch, _looks_like_pdf
+
+    external_id = int(data["application_id"])
+    if get_link(db, LINK_APPLICATION, org_id, external_id):
+        raise Rejected(409, "Fin AI has already analysed this application")
+    pending = get_link(db, LINK_UPLOAD, org_id, external_id)
+    if pending is not None:
+        in_flight = db.get(ResumeUpload, pending.local_id)
+        if in_flight is not None and in_flight.status in ("queued", "processing"):
+            raise Rejected(409, "Fin AI is already analysing this application's resume")
+    role = upsert_job(db, org_id, data.get("job") or {}, update_existing=False)
+    if role.status == "closed":
+        raise Rejected(409, "This job is closed in Ingenium, so Fin AI will not analyse resumes for it")
+
+    resume = data.get("resume") or {}
+    try:
+        content = base64.b64decode(str(resume.get("data_b64") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        raise Rejected(422, "resume.data_b64 is not valid base64")
+    if not content:
+        raise Rejected(422, "The resume is empty")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise Rejected(413, f"The resume exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB limit")
+    if not _looks_like_pdf(content):
+        raise Rejected(422, "Fin AI accepts PDF resumes only")
+
+    name = safe_filename(str(resume.get("filename") or "resume.pdf"))
+    if not name.lower().endswith(".pdf"):
+        name = f"{name}.pdf"
+    upload_id = str(uuid.uuid4())
+    os.makedirs(RESUME_DIR, exist_ok=True)
+    stored = os.path.join(RESUME_DIR, f"{upload_id}_{name}")
+    with open(stored, "wb") as out:
+        out.write(content)
+
+    user = service_user(db)
+    batch = ResumeBatch(id=str(uuid.uuid4()), job_id=role.id, uploaded_by=user.id, total_files=1)
+    db.add(batch)
+    db.flush()
+    upload = ResumeUpload(
+        id=upload_id, batch_id=batch.id, job_id=role.id, original_filename=name,
+        stored_path=stored, status="queued",
+    )
+    db.add(upload)
+    set_link(db, LINK_UPLOAD, org_id, external_id, upload.id)
+    db.commit()
+    _dispatch(db, upload)  # Celery if up, else the same in-process fallback the panel uses
+    return {"upload_id": upload.id, "job_id": role.id}
+
+
+def _linked_application(db: Session, org_id: int, data: Dict[str, Any]) -> Application:
+    external_id = int(data["application_id"])
+    link = get_link(db, LINK_APPLICATION, org_id, external_id)
+    app = db.get(Application, link.local_id) if link else None
+    if app is None:
+        raise Rejected(409, "Fin AI has no record of this application yet; run the analysis first")
+    return app
+
+
+def _call_panel_route(fn, *args, **kwargs) -> Dict[str, Any]:
+    """Run one of the recruitment panel's own handlers, turning its HTTP
+    errors into a Rejected with the same status and message."""
+    try:
+        return fn(*args, **kwargs)
+    except HTTPException as exc:
+        raise Rejected(exc.status_code, str(exc.detail))
+
+
+def run_action(db: Session, org_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
+    from ...api.recruitment import ScreeningInviteIn, send_screening_invite, trigger_fraud_scan
+
+    action = data.get("action")
+    try:
+        int(data["application_id"])
+    except (KeyError, TypeError, ValueError):
+        raise Rejected(422, "application_id is required")
+    if action == contract.ACTION_ANALYZE:
+        return _analyze(db, org_id, data)
+    if action == contract.ACTION_FRAUD_SCAN:
+        app = _linked_application(db, org_id, data)
+        result = _call_panel_route(trigger_fraud_scan, app.id, db=db, user=service_user(db))
+        return {"fraud_scan_id": result.get("id"), "status": result.get("status")}
+    if action == contract.ACTION_SCREENING_INVITE:
+        app = _linked_application(db, org_id, data)
+        result = _call_panel_route(
+            send_screening_invite, app.id, body=ScreeningInviteIn(), db=db, user=service_user(db)
+        )
+        return {"session_id": result.get("session_id"), "email_sent": result.get("email_sent")}
+    raise Rejected(422, f"Unknown action {action!r}")
+
+
+# ── Entry point ──────────────────────────────────────────────────────────
+
+def already_applied(db: Session, event_id: str) -> bool:
+    return db.get(IngeniumInboundEvent, event_id) is not None
+
+
+def apply_event(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Apply one event. Returns {"status": ...}. Raises Rejected.
+
+    Idempotent by event id. State events record the id in the same commit as
+    their effect. Actions record it *before* running, so a crash mid-action
+    can at worst drop that action — never email a candidate twice — and drop
+    the record again if the action fails, so a retry can still go through.
+    """
+    event_id = str(payload.get("event_id") or "")
+    event_type = str(payload.get("event_type") or "")
+    data = payload.get("data")
+    if not event_id or not event_type or not isinstance(data, dict):
+        raise Rejected(422, "event_id, event_type and data are required")
+    try:
+        org_id = int(payload.get("organization_id"))
+    except (TypeError, ValueError):
+        raise Rejected(422, "organization_id is required")
+    if org_id not in allowed_org_ids():
+        raise Rejected(404, "This Ingenium organization is not enabled here")
+    if already_applied(db, event_id):
+        return {"status": "duplicate"}
+
+    if event_type == contract.EVENT_ACTION_REQUESTED:
+        db.add(IngeniumInboundEvent(event_id=event_id, event_type=event_type))
+        try:
+            db.commit()
+        except IntegrityError:  # a concurrent delivery of the same event got there first
+            db.rollback()
+            return {"status": "duplicate"}
+        try:
+            result = run_action(db, org_id, data)
+        except BaseException:
+            db.rollback()
+            marker = db.get(IngeniumInboundEvent, event_id)
+            if marker is not None:
+                db.delete(marker)
+                db.commit()
+            raise
+        db.commit()
+        return {"status": "ok", **result}
+
+    if event_type == contract.EVENT_JOB_UPSERTED:
+        role = upsert_job(db, org_id, data.get("job") or {}, version=_version(data))
+        outcome: Dict[str, Any] = {"status": "ok", "job_id": role.id}
+    elif event_type == contract.EVENT_APPLICATION_STAGE:
+        outcome = {"status": mirror_stage(db, org_id, data, event_id)}
+    else:
+        raise Rejected(422, f"Unknown event type {event_type!r}")
+    db.add(IngeniumInboundEvent(event_id=event_id, event_type=event_type))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return {"status": "duplicate"}
+    return outcome

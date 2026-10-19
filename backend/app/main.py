@@ -12,6 +12,11 @@ from .api.deps import get_current_user
 from .database import engine
 from .rate_limit import limiter
 from . import models
+# Registers the Ingenium bridge's own tables on Base so the startup
+# create_all() below creates them; nothing else changes unless the bridge is
+# switched on (INGENIUM_INTEGRATION_ENABLED, see docs/integration/ingenium.md).
+from .integrations.ingenium import models as _ingenium_models  # noqa: F401
+from .api import ingenium_integration
 
 from contextlib import asynccontextmanager
 
@@ -225,7 +230,20 @@ async def lifespan(app: FastAPI):
         online_eval_task = asyncio.create_task(_online_eval_loop())
         print("[Lifespan Startup] Online eval background loop started.")
 
+    # 8. Ingenium bridge relay — only when fully configured; a failure to
+    # start it never blocks the app (same fail-open rule as every step above).
+    ingenium_relay = None
+    try:
+        from .database import SessionLocal
+        from .integrations.ingenium.relay import start_relay
+        ingenium_relay = start_relay(SessionLocal)
+    except Exception as e:
+        print(f"[Lifespan Startup Warning] Ingenium relay failed to start: {e}")
+
     yield
+
+    if ingenium_relay is not None:
+        ingenium_relay.stop()
 
     if online_eval_task is not None:
         online_eval_task.cancel()
@@ -348,6 +366,11 @@ app.include_router(whatsapp.router)
 # balancer/orchestrator probes these without credentials, same as /health
 # already does today.
 app.include_router(health.router)
+
+# Ingenium bridge. Deliberately NOT behind _auth_guard: Ingenium is a server
+# with no user session, and the route authenticates every request by HMAC
+# signature instead (api/ingenium_integration.py). 404 unless fully enabled.
+app.include_router(ingenium_integration.router, prefix="/api/v1")
 
 UPLOADS_ROOT = os.path.abspath("uploads")
 os.makedirs(UPLOADS_ROOT, exist_ok=True)
