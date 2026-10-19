@@ -793,10 +793,12 @@ def trigger_fraud_scan(
 
     if not queued_async:
         try:
-            from ..services.fraud_orchestrator import run_scan
-            result = run_scan(cand.resume_file_path, "pdf")
-            scan.result = result
-            scan.status = "complete"
+            from ..services.fraud_orchestrator import apply_final_event, run_scan_to_completion
+            # run_scan is an async generator that takes the scan id first;
+            # calling it like a plain function never ran a scan at all.
+            final = run_scan_to_completion(scan_id, cand.resume_file_path, "pdf")
+            db.refresh(scan)
+            apply_final_event(scan, final)
         except Exception as exc:
             logger.error("[recruitment] fraud scan %s failed: %s", scan_id, exc)
             scan.status = "error"

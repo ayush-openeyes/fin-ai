@@ -1,4 +1,5 @@
 import asyncio
+import concurrent.futures
 from typing import AsyncGenerator
 from ..database import SessionLocal
 from ..models import FraudScan
@@ -127,3 +128,37 @@ async def run_scan(
         error_payload = {"steps": steps, "error": str(e)}
         _save(scan_id, "error", error_payload)
         yield {"type": "error", "message": str(e), "steps": steps}
+
+
+def run_scan_to_completion(scan_id: str, file_path: str, content_type: str) -> dict:
+    """Run the whole scan from synchronous code (a Celery task, a plain-``def``
+    route) and return its final event: ``{"type": "complete", "overall": ...}``
+    or ``{"type": "error", "message": ...}``. ``run_scan`` already saves the
+    result on the FraudScan row. Called from inside a running event loop (the
+    Ingenium bridge's handler), the scan runs on a helper thread with its own
+    loop, since asyncio.run() refuses to nest.
+    """
+
+    async def drain() -> dict:
+        final: dict | None = None
+        async for event in run_scan(scan_id, file_path, content_type):
+            if event.get("type") in ("complete", "error"):
+                final = event
+        return final or {"type": "error", "message": "Fraud scan produced no result."}
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(drain())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, drain()).result()
+
+
+def apply_final_event(scan: FraudScan, final: dict) -> None:
+    """Mirror a finished scan's outcome onto ``scan`` (the caller's session)."""
+    if final.get("type") == "complete":
+        scan.status = "complete"
+        scan.result = final.get("overall") or {}
+    else:
+        scan.status = "error"
+        scan.result = {"error": final.get("message", "Fraud scan failed"), "steps": final.get("steps", [])}

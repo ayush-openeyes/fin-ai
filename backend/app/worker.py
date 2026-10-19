@@ -460,7 +460,7 @@ def fraud_scan_application_task(self, application_id: str, scan_id: str):
     from .database import SessionLocal
     from .models import Application, Candidate, FraudScan
     from .services import recruitment_service as rs
-    from .services.fraud_orchestrator import run_scan
+    from .services.fraud_orchestrator import apply_final_event, run_scan_to_completion
 
     task_id = self.request.id
     logger.info("[recruitment] task_id=%s fraud_scan_application started for app %s scan %s", task_id, application_id, scan_id)
@@ -484,9 +484,11 @@ def fraud_scan_application_task(self, application_id: str, scan_id: str):
         db.commit()
 
         try:
-            result = run_scan(cand.resume_file_path, "pdf")
-            scan.result = result
-            scan.status = "complete"
+            # run_scan is an async generator that takes the scan id first;
+            # calling it like a plain function never ran a scan at all.
+            final = run_scan_to_completion(scan_id, cand.resume_file_path, "pdf")
+            db.refresh(scan)
+            apply_final_event(scan, final)
         except Exception as exc:
             logger.error("[recruitment] fraud scan %s failed: %s", scan_id, exc)
             scan.status = "error"

@@ -1112,3 +1112,80 @@ def test_migration_upgrades_an_old_database_and_is_safe_to_rerun(tmp_path):
     assert con.execute("select role from users where id='u1'").fetchone()[0] == "recruiter"   # existing accounts keep full access
     assert con.execute("select status from roles where id='r1'").fetchone()[0] == "draft"
     con.close()
+
+
+# ── Fraud scan from the recruitment panel ─────────────────────────────────
+
+def _fake_run_scan(final):
+    async def run_scan(scan_id, file_path, content_type, ip_address=None, user_agent=None):
+        assert content_type == "pdf" and os.path.isfile(file_path)
+        yield {"type": "step", "step": {"name": "metadata"}}
+        yield final
+    return run_scan
+
+
+@pytest.mark.parametrize("final, status", [
+    ({"type": "complete", "overall": {"risk": "low", "score": 12}}, "complete"),
+    ({"type": "error", "message": "OCR failed", "steps": []}, "error"),
+])
+def test_fraud_scan_task_runs_the_scan_and_records_its_outcome(db, SessionFactory, tmp_path, monkeypatch, final, status):
+    # The task used to call run_scan(path, "pdf") -- wrong arguments for an
+    # async generator -- so every panel fraud scan ended in "error".
+    from app import database, worker
+    from app.models import FraudScan
+    from app.services import fraud_orchestrator
+
+    resume = tmp_path / "bob.pdf"
+    resume.write_bytes(b"%PDF-1.4 fake")
+    a = make_app(db)
+    db.get(Candidate, a.candidate_id).resume_file_path = str(resume)
+    scan = FraudScan(id=str(uuid.uuid4()), filename="bob.pdf", file_path=str(resume),
+                     content_type="pdf", status="uploaded")
+    db.add(scan)
+    a.fraud_scan_id = scan.id
+    db.commit()
+
+    monkeypatch.setattr(database, "SessionLocal", SessionFactory)
+    monkeypatch.setattr(fraud_orchestrator, "SessionLocal", SessionFactory)
+    monkeypatch.setattr(fraud_orchestrator, "run_scan", _fake_run_scan(final))
+
+    out = worker.fraud_scan_application_task.run(a.id, scan.id)
+
+    assert out == {"outcome": "success", "status": status}
+    check = SessionFactory()
+    saved = check.get(FraudScan, scan.id)
+    assert saved.status == status
+    if status == "complete":
+        assert saved.result == {"risk": "low", "score": 12}
+    else:
+        assert saved.result["error"] == "OCR failed"
+    summaries = [x.summary for x in check.query(CandidateActivity).filter_by(application_id=a.id)]
+    assert f"Fraud scan completed — status: {status}" in summaries
+    check.close()
+
+
+def test_run_scan_to_completion_returns_the_final_event(monkeypatch):
+    from app.services import fraud_orchestrator
+
+    monkeypatch.setattr(fraud_orchestrator, "run_scan", _fake_run_scan({"type": "complete", "overall": {"ok": 1}}))
+    assert fraud_orchestrator.run_scan_to_completion("s", __file__, "pdf") == {"type": "complete", "overall": {"ok": 1}}
+
+    async def silent(*_a, **_k):
+        if False:
+            yield {}
+    monkeypatch.setattr(fraud_orchestrator, "run_scan", silent)
+    assert fraud_orchestrator.run_scan_to_completion("s", __file__, "pdf")["type"] == "error"
+
+
+def test_run_scan_to_completion_works_inside_a_running_event_loop(monkeypatch):
+    # The Ingenium bridge reaches the panel's fraud scan from async code; with
+    # Celery down the synchronous fallback must still run the scan.
+    import asyncio
+    from app.services import fraud_orchestrator
+
+    monkeypatch.setattr(fraud_orchestrator, "run_scan", _fake_run_scan({"type": "complete", "overall": {"ok": 2}}))
+
+    async def inside_loop():
+        return fraud_orchestrator.run_scan_to_completion("s", __file__, "pdf")
+
+    assert asyncio.run(inside_loop()) == {"type": "complete", "overall": {"ok": 2}}
