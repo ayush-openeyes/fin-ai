@@ -746,6 +746,17 @@ def api(SessionFactory, tmp_path, monkeypatch, fake_ai):
     import app.worker as worker
     monkeypatch.setattr(worker, "process_resume_task", FakeTask)
 
+    # The in-process fallback would run the real pipeline on a thread against
+    # the app's own database, not this test's; record hand-offs instead.
+    fallback = []
+
+    class FakeExecutor:
+        @staticmethod
+        def submit(fn, upload_id, **kwargs):
+            fallback.append(upload_id)
+
+    monkeypatch.setattr(recruitment, "_resume_executor", FakeExecutor)
+
     def _db():
         s = SessionFactory()
         try:
@@ -762,7 +773,7 @@ def api(SessionFactory, tmp_path, monkeypatch, fake_ai):
         return client
 
     yield SimpleNamespace(client=client, as_user=as_user, dispatched=dispatched, state=state,
-                          Session=SessionFactory, tmp=tmp_path, ai=fake_ai)
+                          fallback=fallback, Session=SessionFactory, tmp=tmp_path, ai=fake_ai)
     app.dependency_overrides.clear()
 
 
@@ -899,9 +910,10 @@ def test_closed_jobs_refuse_uploads(api):
     assert upload(api.as_user(rec), job.id, [("a.pdf", PDF)]).status_code == 409
 
 
-def test_broker_outage_fails_files_honestly_and_fast(api):
-    """A dead broker must not leave files looking queued, and must not be
-    retried once per file (each attempt burns a connect timeout)."""
+def test_broker_outage_tries_once_then_falls_back_fast(api):
+    """A dead broker must not be retried once per file (each attempt burns a
+    connect timeout), and must not strand files either: after the first
+    failure every file goes straight to the in-process fallback, still queued."""
     s = api.Session()
     rec = make_user(s, RECRUITER)
     job = api.as_user(rec).post("/api/v1/recruitment/jobs", json={"title": "Outage"}).json()
@@ -909,17 +921,17 @@ def test_broker_outage_fails_files_honestly_and_fast(api):
     body = upload(api.as_user(rec), job["id"], [(f"f{i}.pdf", PDF) for i in range(8)]).json()
 
     assert api.state.attempts == 1                                       # tried once, then stopped
-    assert all(u["status"] == "failed" and "task queue is unavailable" in u["error"] for u in body["uploads"])
-    assert all(u["retryable"] for u in body["uploads"])                  # the files are safe; HR can retry later
+    assert len(api.fallback) == 8 and api.dispatched == []               # every file handed to the fallback
+    assert all(u["status"] == "queued" for u in body["uploads"])         # nothing marked failed
 
 
 def test_retry_requeues_once_and_refuses_when_not_applicable(api):
     s = api.Session()
     rec = make_user(s, RECRUITER)
     job = api.as_user(rec).post("/api/v1/recruitment/jobs", json={"title": "Retry"}).json()
-    api.state.broker_up = False
     up = upload(api.as_user(rec), job["id"], [("a.pdf", PDF)]).json()["uploads"][0]
-    api.state.broker_up = True
+    api.dispatched.clear()
+    rs.mark_upload(s, up["id"], "failed", "simulated processing failure")  # what a crashed worker leaves
 
     r = api.as_user(rec).post(f"/api/v1/recruitment/uploads/{up['id']}/retry")
     assert r.status_code == 200 and r.json()["status"] == "queued" and up["id"] in api.dispatched

@@ -290,23 +290,29 @@ from concurrent.futures import ThreadPoolExecutor
 _resume_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="recruitment-fallback")
 
 
-def _dispatch(db: Session, upload: ResumeUpload) -> bool:
+def _dispatch(db: Session, upload: ResumeUpload, try_broker: bool = True) -> bool:
     """Queue processing for one upload. Dispatches to Celery if available.
     When Redis/Celery is not running (local dev/offline testing), gracefully
     falls back to an in-process ThreadPoolExecutor so resume processing
-    completes without error."""
+    completes without error.
+
+    Returns True only if the broker accepted the task, False if it fell back.
+    Either way the upload is queued and will be processed. Pass
+    try_broker=False to go straight to the fallback once the broker is known
+    to be down: each failed .delay() costs a full connect timeout."""
     from ..worker import process_resume_task, execute_process_resume
 
-    try:
-        result = process_resume_task.delay(upload.id)
-        upload.task_id = result.id
-        db.commit()
-        return True
-    except Exception as exc:
-        logger.warning(
-            "[recruitment] Celery dispatch failed (%s). Falling back to background executor for upload_id=%s",
-            exc, upload.id
-        )
+    if try_broker:
+        try:
+            result = process_resume_task.delay(upload.id)
+            upload.task_id = result.id
+            db.commit()
+            return True
+        except Exception as exc:
+            logger.warning(
+                "[recruitment] Celery dispatch failed (%s). Falling back to background executor for upload_id=%s",
+                exc, upload.id
+            )
 
     fallback_id = f"local-{uuid.uuid4()}"
     upload.task_id = fallback_id
@@ -315,7 +321,7 @@ def _dispatch(db: Session, upload: ResumeUpload) -> bool:
     db.commit()
 
     _resume_executor.submit(execute_process_resume, upload.id, task_id=fallback_id)
-    return True
+    return False
 
 
 @router.post("/jobs/{job_id}/resumes")
@@ -384,17 +390,13 @@ async def upload_resumes(
     db.commit()
 
     # If the broker is down the first .delay() burns its connect timeout; do not
-    # repeat that for every remaining file, fail them straight away instead.
+    # repeat that for every remaining file. Every file is still processed: after
+    # the first failure the rest go straight to the in-process fallback.
     broker_up = True
     for row in rows:
         if row.status != "queued":
             continue
-        if broker_up:
-            broker_up = _dispatch(db, row)
-        else:
-            row.status = "failed"
-            row.error = "Could not queue for processing: the task queue is unavailable."
-            db.commit()
+        broker_up = _dispatch(db, row, try_broker=broker_up)
 
     return {
         "batch_id": batch.id,
