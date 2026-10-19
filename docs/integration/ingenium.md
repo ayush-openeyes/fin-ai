@@ -143,19 +143,22 @@ Store it only in the two env files, never in git.
 
 ## Migration order (Ingenium)
 
-`0021_finai_integration` was written before `0020_kc_token_sessions`
-(uncommitted on `feat/kc-native-login`) existed, so on this branch it follows
-`0019`. The required order is:
+Chain: `0019_round_evaluation_criteria → 0020_kc_token_sessions → 0021_finai_integration`.
 
-1. Commit `feat/kc-native-login`, including
-   `alembic/versions/0020_kc_token_sessions.py`, and merge it first.
-2. Rebase `feat/finai-integration` onto it and change **one line** in
-   `apps/api/alembic/versions/0021_finai_integration.py`:
-   `down_revision = "0020_kc_token_sessions"`.
-3. `pytest apps/api/tests/test_migration_chain.py` must pass. It fails, naming
-   this exact fix, if Alembic has two heads or 0021 points at the wrong parent.
-4. Resulting chain: `0019 → 0020_kc_token_sessions → 0021_finai_integration`
-   (rehearsed on a throwaway Postgres: upgrade, downgrade to 0019, upgrade).
+- **Production's database is at `0020_kc_token_sessions`** (checked read-only
+  on 2026-10-19). Deploying runs exactly one migration, `0021`, which creates
+  the four `finai_*` tables and touches nothing else.
+- `0020` is committed on `feat/kc-native-login` (`2a0830a`), and
+  `feat/finai-integration` includes it through a merge (`f031b4e`). `0021`
+  follows `0020` as of `f189f87`.
+- Rehearsed on a throwaway Postgres: from `0020`, `upgrade head` runs only
+  `0021`; `downgrade -1` drops only the `finai_*` tables (`kc_token_sessions`
+  stays); upgrading again is clean.
+- `apps/api/tests/test_migration_chain.py` fails if Alembic ever has more than
+  one head, or if `0021` stops following `0020`. Run it before every deploy.
+- Before deploying, `alembic current` must print `0020_kc_token_sessions`. If
+  it prints anything else, stop and investigate before running
+  `alembic upgrade head`.
 
 Fin AI needs no manual migration: startup `create_all()` creates the new
 tables. `e1a7c3f9b2d4` keeps the Alembic chain complete and skips tables that
@@ -164,10 +167,10 @@ already exist.
 ## Enabling (when approved)
 
 1. **Deploy both branches with every flag off.** Users see no change.
-   - Ingenium: merge (after the migration step above), then
-     `alembic current` (expect `0020_kc_token_sessions`), then
-     `alembic upgrade head`, then `npm run build:web`, then restart
-     `ingenium-api.service`.
+   - Ingenium: deploy `feat/finai-integration` (it already contains
+     `feat/kc-native-login`), then `alembic current` (expect
+     `0020_kc_token_sessions`), then `alembic upgrade head` (runs only
+     `0021`), then `npm run build:web`, then restart `ingenium-api.service`.
    - Fin AI: rebuild and restart the backend container. Its tables are created
      on startup.
 2. Check that the bridge is still off: `POST …/integrations/finai/events`
