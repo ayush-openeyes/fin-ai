@@ -17,6 +17,17 @@ reject, hire or move a candidate backwards in Ingenium. The one exception,
 off by default, is `FINAI_STAGE_NUDGES`. With it on, a Fin AI screening invite
 moves a candidate forward from Applied to Screening.
 
+## What syncs
+
+| In Ingenium | In Fin AI | When |
+|---|---|---|
+| Job request created/approved | — (an approval workflow Fin AI has no concept of) | — |
+| Job created (incl. by HR accepting a job request), edited, closed | Role created/updated (`active` → `open`) | within a sync interval |
+| Candidate added to a job | Candidate + application, AI-scored | on **Run AI analysis**, or automatically with `FINAI_AUTO_ANALYZE=true` (PDF resume required) |
+| Interview scheduled / moved / completed / cancelled | Interview + timeline entry (notes are not sent) | once the application is in Fin AI; earlier interviews are sent at link time |
+| Stage moved | Stage mirrored | once the application is in Fin AI |
+| — | AI scores, fraud scan, screening invite/result | sent back to Ingenium's "Fin AI insights" panel |
+
 ## Who owns what
 
 | Data | Owner | The other side |
@@ -42,7 +53,9 @@ Fin AI relay thread (every INGENIUM_SYNC_INTERVAL_SECONDS)
               └─ finai_insights → "Fin AI insights" panel on the application card
 Ingenium bridge loop (every FINAI_SYNC_INTERVAL_SECONDS)
   ├─ job created/edited      → "job.upserted"             → Fin AI role updated
-  └─ linked app stage moved  → "application.stage_changed" → Fin AI stage mirrored
+  ├─ linked app stage moved  → "application.stage_changed" → Fin AI stage mirrored
+  ├─ interview on linked app → "interview.upserted"       → Fin AI interview mirrored
+  └─ new application (FINAI_AUTO_ANALYZE=true, PDF resume) → "action.requested: analyze"
 ```
 
 "Fraud check" and "Send AI screening invite" become available once an
@@ -122,6 +135,7 @@ and drop `INGENIUM_ALLOW_PLAIN_HTTP`. Only that one path is exposed.
 | `FINAI_PUBLIC_URL` | `http://200.141.8.130/finai` | Fin AI's browser URL (deep-link fallback) |
 | `FINAI_SYNC_INTERVAL_SECONDS` | `30` | keep |
 | `FINAI_STAGE_NUDGES` | `false` | keep `false` unless agreed |
+| `FINAI_AUTO_ANALYZE` | `false` | `true` to analyse every new candidate automatically (one paid LLM call each; never backfills) |
 | `FINAI_ALLOW_PLAIN_HTTP` | `false` | keep `false` (the loopback URL doesn't need it) |
 | `FINAI_REQUEST_TIMEOUT_SECONDS`, `FINAI_MAX_ATTEMPTS` | `8`, `8` | keep |
 
@@ -226,8 +240,12 @@ SELECT id, event_type, status, attempts, last_error FROM ingenium_outbox
 
 ## Known limits (v1)
 
-- Fin AI's copy of an application is created only by "Run AI analysis".
-  Applications that were never analysed exist only in Ingenium.
+- Fin AI's copy of an application is created by "Run AI analysis", or
+  automatically for new applications with `FINAI_AUTO_ANALYZE=true`. Fin AI
+  builds candidates from a PDF resume, so applications without one stay
+  Ingenium-only. Auto-analysis looks at an application once, when it is
+  created: a resume uploaded afterwards needs the button.
+- Interview notes and job-request details stay in Ingenium by design.
 - On first enable, every existing job of the listed orgs is mirrored into
   Fin AI (200 per pass). Mirrored roles are ownerless there, so only Fin AI's
   `hr_admin` and `recruiter` users see them. Fin AI's relay starts from

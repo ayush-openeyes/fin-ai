@@ -540,3 +540,112 @@ def test_concurrent_duplicate_action_is_a_duplicate_not_a_500(bridge_on, db_fact
     assert result == {"status": "duplicate"}
     db.close()
 
+
+
+# ── Interviews scheduled in Ingenium ─────────────────────────────────────
+
+def interview_event(version, *, status="scheduled", when="2026-11-02T10:00:00+00:00",
+                    interviewer="ada@acme.example", application_id=21, interview_id=501):
+    return {
+        "event_id": f"interview:{interview_id}:{version}", "event_type": "interview.upserted",
+        "organization_id": ORG,
+        "data": {
+            "application_id": application_id, "finai_application_id": "x", "version": version,
+            "interview": {"id": interview_id, "application_id": application_id, "scheduled_at": when,
+                          "interview_type": "Technical", "interviewer": interviewer, "mode": "Video",
+                          "stage": None, "status": status},
+        },
+    }
+
+
+def test_interview_is_created_moved_and_cancelled(client, bridge_on, db_factory):
+    db = db_factory()
+    app = make_linked_application(db)
+    db.close()
+
+    assert post(client, interview_event(100)).json()["status"] == "created"
+    assert post(client, interview_event(200, when="2026-11-03T15:30:00+00:00")).json()["status"] == "updated"
+    assert post(client, interview_event(300, status="cancelled", when="2026-11-03T15:30:00+00:00")).json()["status"] == "updated"
+
+    db = db_factory()
+    rows = db.query(models.Interview).filter_by(application_id=app.id).all()
+    assert len(rows) == 1
+    iv = rows[0]
+    assert iv.status == "cancelled" and iv.mode == "human"
+    assert iv.scheduled_at.replace(tzinfo=None) == datetime(2026, 11, 3, 15, 30)
+    assert iv.interviewer_email == "ada@acme.example"   # scopes Fin AI's interviewer role
+    assert "Technical" in iv.status_detail
+    events = [a.event_type for a in db.query(models.CandidateActivity)
+              .filter_by(application_id=app.id).order_by(models.CandidateActivity.created_at).all()]
+    assert events == ["candidate.interview_scheduled", "candidate.interview_rescheduled",
+                      "candidate.interview_cancelled"]
+    assert all(a.payload["source"] == "ingenium"
+               for a in db.query(models.CandidateActivity).filter_by(application_id=app.id))
+    db.close()
+
+
+def test_stale_interview_update_is_skipped(client, bridge_on, db_factory):
+    db = db_factory()
+    app = make_linked_application(db)
+    db.close()
+    assert post(client, interview_event(200, when="2026-11-03T15:30:00+00:00")).json()["status"] == "created"
+    # An older reschedule retried late must not move the interview back.
+    assert post(client, interview_event(100, when="2026-11-02T10:00:00+00:00")).json()["status"] == "stale"
+    db = db_factory()
+    iv = db.query(models.Interview).filter_by(application_id=app.id).one()
+    assert iv.scheduled_at.replace(tzinfo=None) == datetime(2026, 11, 3, 15, 30)
+    db.close()
+
+
+def test_interviewer_name_is_not_used_as_an_access_scope(client, bridge_on, db_factory):
+    db = db_factory()
+    app = make_linked_application(db)
+    db.close()
+    post(client, interview_event(100, interviewer="Ada Lovelace"))
+    db = db_factory()
+    iv = db.query(models.Interview).filter_by(application_id=app.id).one()
+    assert iv.interviewer_email is None and "Ada Lovelace" in iv.status_detail
+    db.close()
+
+
+def test_interview_for_unanalysed_application_is_ignored(client, bridge_on, db_factory):
+    assert post(client, interview_event(100, application_id=999)).json()["status"] == "ignored"
+    db = db_factory()
+    assert db.query(models.Interview).count() == 0
+    db.close()
+
+
+def test_interview_mirror_is_not_echoed_back_to_ingenium(client, bridge_on, db_factory):
+    db = db_factory()
+    make_linked_application(db)
+    db.add(IngeniumSyncState(key=relay.CURSOR_ACTIVITY,
+                             cursor_ts=datetime.now(timezone.utc) - timedelta(hours=1), cursor_id=""))
+    db.commit()
+    db.close()
+    post(client, interview_event(100))
+    db = db_factory()
+    # Backdate past the settle window so the relay would pick it up if it were going to.
+    for a in db.query(models.CandidateActivity).all():
+        a.created_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    db.commit()
+    assert relay.forward_activity(db) == 0
+    assert db.query(IngeniumOutbox).count() == 0
+    db.close()
+
+
+def test_resend_with_same_time_does_not_log_a_false_reschedule(client, bridge_on, db_factory):
+    """Regression: SQLite hands back naive datetimes, so comparing the stored
+    time with the incoming aware one always differed, and an update that only
+    changed the interviewer logged "Interview moved" on the timeline."""
+    db = db_factory()
+    app = make_linked_application(db)
+    db.close()
+    assert post(client, interview_event(100)).json()["status"] == "created"
+    resent = post(client, interview_event(200, interviewer="bob@acme.example")).json()
+    assert resent["status"] == "updated"
+    db = db_factory()
+    iv = db.query(models.Interview).filter_by(application_id=app.id).one()
+    assert iv.interviewer_email == "bob@acme.example"
+    events = [a.event_type for a in db.query(models.CandidateActivity).filter_by(application_id=app.id)]
+    assert events == ["candidate.interview_scheduled"]  # no false "moved" entry
+    db.close()

@@ -18,6 +18,7 @@ import binascii
 import logging
 import os
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
@@ -33,6 +34,7 @@ from ...services.upload_safety import MAX_UPLOAD_BYTES, safe_filename
 from . import contract
 from .models import (
     LINK_APPLICATION,
+    LINK_INTERVIEW,
     LINK_JOB,
     LINK_UPLOAD,
     IngeniumInboundEvent,
@@ -234,6 +236,95 @@ def mirror_stage(db: Session, org_id: int, data: Dict[str, Any], event_id: str) 
     return "mirrored"
 
 
+# ── Interviews ───────────────────────────────────────────────────────────
+
+_INTERVIEW_STATUSES = ("scheduled", "completed", "cancelled")
+
+
+def _parse_when(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    """SQLite returns naive datetimes even for timezone=True columns; compare
+    everything as aware UTC so an unchanged time never reads as a move."""
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def upsert_interview(db: Session, org_id: int, data: Dict[str, Any], event_id: str) -> str:
+    """Mirror an interview scheduled in Ingenium onto the linked Fin AI
+    application, so it shows in Fin AI's panel and timeline. Ingenium owns it:
+    every field here is overwritten from Ingenium, never the other way round."""
+    interview = data.get("interview") if isinstance(data.get("interview"), dict) else None
+    try:
+        external_app_id = int(data["application_id"])
+        external_id = int((interview or {})["id"])
+    except (KeyError, TypeError, ValueError):
+        raise Rejected(422, "application_id and interview.id are required")
+    app_link = get_link(db, LINK_APPLICATION, org_id, external_app_id)
+    app = db.get(Application, app_link.local_id) if app_link else None
+    if app is None:
+        return "ignored"  # Fin AI has never analysed this application
+
+    version = _version(data)
+    link = get_link(db, LINK_INTERVIEW, org_id, external_id)
+    if _is_stale(link, version):
+        return "stale"
+    status = interview.get("status") if interview.get("status") in _INTERVIEW_STATUSES else "scheduled"
+    when = _parse_when(interview.get("scheduled_at"))
+    interviewer = str(interview.get("interviewer") or "").strip()
+    detail = " · ".join(str(v) for v in (interview.get("interview_type"), interview.get("mode")) if v)
+
+    row = db.get(models.Interview, link.local_id) if link else None
+    created = row is None
+    if created:
+        row = models.Interview(
+            id=str(uuid.uuid4()), application_id=app.id, candidate_id=app.candidate_id,
+            job_id=app.job_id, mode="human",
+        )
+        db.add(row)
+    previous = (row.status, row.scheduled_at)
+    row.scheduled_at = when
+    # interviews.interviewer_email scopes what an interviewer-role user can
+    # see, so only an actual address goes there; a bare name stays in detail.
+    row.interviewer_email = interviewer.lower() if "@" in interviewer else None
+    row.status = status
+    row.status_detail = f"Scheduled in Ingenium: {detail}" + (
+        f" with {interviewer}" if interviewer and "@" not in interviewer else ""
+    )
+    row.completed_at = (row.completed_at or datetime.now(timezone.utc)) if status == "completed" else None
+    db.flush()
+    link = set_link(db, LINK_INTERVIEW, org_id, external_id, row.id) if created else link
+    if version is not None:
+        link.last_version = version
+
+    when_text = when.strftime("%d %b %Y %H:%M UTC") if when else "an unspecified time"
+    if created:
+        event_type, summary = "candidate.interview_scheduled", f"Interview scheduled in Ingenium for {when_text}"
+    elif status != previous[0]:
+        event_type, summary = f"candidate.interview_{status}", f"Interview {status} in Ingenium"
+    elif _as_utc(when) != _as_utc(previous[1]):
+        event_type, summary = "candidate.interview_rescheduled", f"Interview moved in Ingenium to {when_text}"
+    else:
+        return "updated"  # e.g. a new interviewer: saved, but nothing for the timeline
+    rs.record_activity(
+        db, candidate_id=app.candidate_id, application_id=app.id, job_id=app.job_id,
+        event_type=event_type, summary=summary, actor_type=rs.ACTOR_HR,
+        actor_user_id=service_user(db).id,
+        payload={"interview_id": row.id, "source": "ingenium", "ingenium_interview_id": external_id},
+        dedupe_key=f"ingenium:{event_id}",
+    )
+    return "created" if created else "updated"
+
+
 # ── Actions ──────────────────────────────────────────────────────────────
 
 def _analyze(db: Session, org_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -380,6 +471,8 @@ def apply_event(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
         outcome: Dict[str, Any] = {"status": "ok", "job_id": role.id}
     elif event_type == contract.EVENT_APPLICATION_STAGE:
         outcome = {"status": mirror_stage(db, org_id, data, event_id)}
+    elif event_type == contract.EVENT_INTERVIEW_UPSERTED:
+        outcome = {"status": upsert_interview(db, org_id, data, event_id)}
     else:
         raise Rejected(422, f"Unknown event type {event_type!r}")
     db.add(IngeniumInboundEvent(event_id=event_id, event_type=event_type))

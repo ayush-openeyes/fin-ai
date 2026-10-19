@@ -20,6 +20,7 @@ OUTBOX_DEAD = "dead"
 LINK_JOB = "job"            # Ingenium job id      -> roles.id
 LINK_UPLOAD = "upload"      # Ingenium application -> resume_uploads.id (analysis in flight)
 LINK_APPLICATION = "application"  # Ingenium application -> applications.id
+LINK_INTERVIEW = "interview"      # Ingenium interview   -> interviews.id
 
 
 class IngeniumLink(Base):
