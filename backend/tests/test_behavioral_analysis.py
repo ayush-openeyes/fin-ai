@@ -194,7 +194,13 @@ def test_get_behavioral_analysis_completed_returns_real_persisted_scores(env):
     assert body["model"] == {"name": "OCEAN-AI", "version": "1.0.0a48"}
 
 
-def test_get_behavioral_analysis_requires_auth(env):
+def test_get_behavioral_analysis_requires_auth(env, monkeypatch):
+    # Production auth: in ENVIRONMENT=development (the code default)
+    # get_current_user deliberately falls back to a dev user, so this test
+    # pins the setting rather than depending on how the runner is configured.
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
     app.dependency_overrides.pop(deps.get_current_user, None)
     res = env["client"].get(f"/api/v1/interview/{env['session_id']}/behavioral-analysis")
     assert res.status_code == 401

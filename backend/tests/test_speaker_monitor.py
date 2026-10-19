@@ -382,7 +382,9 @@ def test_audio_events_api_returns_events_without_embeddings(env):
     assert "embedding" not in str(body) and "centroid" not in str(body)
 
 
-def test_audio_events_api_requires_auth(env):
+def test_audio_events_api_requires_auth(env, monkeypatch):
+    # Production auth: see the matching note in test_behavioral_analysis.py.
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
     app.dependency_overrides.pop(deps.get_current_user, None)
     with TestClient(app) as client:
         assert client.get(f"/api/v1/interview/{env['sid']}/audio-events").status_code == 401
