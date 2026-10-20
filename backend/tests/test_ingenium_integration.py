@@ -712,3 +712,119 @@ def test_existing_unowned_synced_role_is_claimed_on_its_next_update(client, brid
     db = db_factory()
     assert db.query(models.Role).filter_by(title="Legacy").one().created_by is not None
     db.close()
+
+
+# ── Every candidate is mirrored (application.upserted) ────────────────────
+
+def upsert_event(application_id=41, name="Ravan Kumar", email="ravan@x.example", phone="+91 98765 43210",
+                 stage="Applied", job_id=11, event_id=None):
+    return {
+        "event_id": event_id or f"application:{application_id}:{uuid.uuid4().hex}",
+        "event_type": "application.upserted",
+        "organization_id": ORG,
+        "data": {
+            "application_id": application_id, "stage": stage, "version": 1,
+            "job": job_event(job_id=job_id)["data"]["job"],
+            "candidate": {"id": 9, "name": name, "email": email, "phone": phone,
+                          "location": "Pune", "designation": "QA Lead"},
+        },
+    }
+
+
+def test_candidate_without_resume_is_mirrored_unanalysed_and_linked_back(client, bridge_on, db_factory):
+    response = post(client, upsert_event())
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "mirrored"
+    db = db_factory()
+    link = db.query(IngeniumLink).filter_by(entity_type=LINK_APPLICATION, external_id=41).one()
+    app = db.get(models.Application, link.local_id)
+    cand = db.get(models.Candidate, app.candidate_id)
+    assert (cand.name, cand.email, cand.phone, cand.source) == ("Ravan Kumar", "ravan@x.example", "+91 98765 43210", "ingenium")
+    assert cand.email_key == "ravan@x.example" and cand.phone_key == "9876543210"
+    assert app.stage == models.STAGE_APPLIED and app.analysis_status == "not_requested"
+    assert app.ats_score is None and app.match_score is None  # no AI was run
+    role = db.get(models.Role, app.job_id)
+    assert role.title == "Backend Engineer" and role.created_by is not None
+    # The mirror's own activity is never echoed back to Ingenium...
+    acts = db.query(models.CandidateActivity).filter_by(application_id=app.id).all()
+    assert [a.payload.get("source") for a in acts] == ["ingenium"]
+    # ...but Ingenium is told the two records are linked.
+    out = db.query(IngeniumOutbox).filter_by(event_type="application.linked").one()
+    assert out.payload["data"]["ingenium_application_id"] == 41
+    assert out.payload["data"]["finai_application_id"] == app.id
+    assert out.payload["data"]["snapshot"]["analysis_status"] == "not_requested"
+    db.close()
+
+
+def test_mirrored_candidate_shows_on_the_job_page(client, bridge_on, db_factory):
+    from app.api import recruitment
+
+    post(client, upsert_event())
+    db = db_factory()
+    role = db.query(models.Role).filter_by(title="Backend Engineer").one()
+    hr = models.User(id=str(uuid.uuid4()), email=f"hr-{uuid.uuid4().hex[:6]}@finai.test", name="hr", role=models.HR_ADMIN)
+    db.add(hr)
+    db.commit()
+    rows, total = recruitment.rs.list_applications(db, hr, role.id, page=1, page_size=25)
+    rows = [recruitment._application_out(app, cand, hr) for app, cand in rows]
+    assert [r["candidate"]["name"] for r in rows] == ["Ravan Kumar"]
+    db.close()
+
+
+def test_re_sent_upsert_refreshes_identity_and_stays_idempotent(client, bridge_on, db_factory):
+    post(client, upsert_event())
+    assert post(client, upsert_event(name="Ravan K. Sharma", stage="Interview")).json()["status"] == "updated"
+    db = db_factory()
+    assert db.query(models.Application).count() == 1 and db.query(models.Candidate).count() == 1
+    cand = db.query(models.Candidate).one()
+    assert cand.name == "Ravan K. Sharma"
+    # Stage stays Ingenium's stage feed's job, not this event's.
+    assert db.query(models.Application).one().stage == models.STAGE_APPLIED
+    assert db.query(IngeniumOutbox).filter_by(event_type="application.linked").count() == 1
+    db.close()
+
+
+def test_a_person_fin_ai_already_knew_is_reused_and_not_overwritten(client, bridge_on, db_factory):
+    db = db_factory()
+    known = models.Candidate(id=str(uuid.uuid4()), name="Ravan Kumar", email="ravan@x.example",
+                             email_key="ravan@x.example", location="Mumbai", source="bulk_upload")
+    db.add(known)
+    db.commit()
+    known_id = known.id
+    db.close()
+    post(client, upsert_event(name="R. Kumar"))
+    db = db_factory()
+    assert db.query(models.Candidate).count() == 1
+    cand = db.get(models.Candidate, known_id)
+    assert (cand.name, cand.location, cand.current_role) == ("Ravan Kumar", "Mumbai", "QA Lead")  # blanks filled only
+    db.close()
+
+
+def test_round_stages_mirror_as_interview(client, bridge_on, db_factory):
+    post(client, upsert_event(stage="Practical 1"))
+    db = db_factory()
+    assert db.query(models.Application).one().stage == models.STAGE_INTERVIEW
+    db.close()
+
+
+def test_analysis_is_allowed_on_a_mirrored_application_and_pinned_to_it(client, bridge_on, db_factory, monkeypatch, tmp_path):
+    from app.api import recruitment
+
+    monkeypatch.setattr(recruitment, "RESUME_DIR", str(tmp_path))
+    monkeypatch.setattr(recruitment, "_dispatch", lambda db, upload: True)
+    post(client, upsert_event(application_id=21))
+    response = post(client, action_event("analyze", application_id=21))
+    assert response.status_code == 200, response.text
+    db = db_factory()
+    app = db.get(models.Application, db.query(IngeniumLink).filter_by(entity_type=LINK_APPLICATION, external_id=21).one().local_id)
+    upload = db.get(models.ResumeUpload, response.json()["upload_id"])
+    assert upload.candidate_id == app.candidate_id and upload.job_id == app.job_id
+    db.close()
+
+
+def test_analysis_is_still_refused_once_analysed(client, bridge_on, db_factory):
+    db = db_factory()
+    make_linked_application(db)  # analysis_status="completed"
+    db.close()
+    response = post(client, action_event("analyze", application_id=21))
+    assert response.status_code == 409

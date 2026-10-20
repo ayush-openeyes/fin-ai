@@ -1189,3 +1189,31 @@ def test_run_scan_to_completion_works_inside_a_running_event_loop(monkeypatch):
         return fraud_orchestrator.run_scan_to_completion("s", __file__, "pdf")
 
     assert asyncio.run(inside_loop()) == {"type": "complete", "overall": {"ok": 2}}
+
+
+def test_upload_for_a_mirrored_unanalysed_application_scores_it(db, tmp_path, fake_ai):
+    # Ingenium mirrored the candidate first (no resume, not analysed); the
+    # resume arrives later. It must score that record, not count as a duplicate.
+    job = make_job(db)
+    cand = Candidate(id=str(uuid.uuid4()), name="Alice Johnson", email="alice@example.com",
+                     email_key="alice@example.com", source="ingenium")
+    db.add(cand)
+    db.flush()
+    app = Application(id=str(uuid.uuid4()), candidate_id=cand.id, job_id=job.id,
+                      stage="INTERVIEW", analysis_status=rs.ANALYSIS_NOT_REQUESTED)
+    db.add(app)
+    db.commit()
+    up = queue_upload(db, job, tmp_path)
+    up.candidate_id = cand.id
+    db.commit()
+
+    result = rs.process_resume_upload(db, up.id)
+
+    assert result["status"] == "parsed" and result["application_id"] == app.id
+    db.refresh(app)
+    assert app.analysis_status in ("completed", "partial") and app.ats_score is not None
+    assert app.stage == "INTERVIEW"  # Ingenium's stage is kept
+    assert fake_ai.match == 1
+    kinds = [a.event_type for a in db.query(CandidateActivity).filter_by(application_id=app.id)]
+    assert "candidate.analysis_completed" in kinds
+    assert db.query(Application).count() == 1

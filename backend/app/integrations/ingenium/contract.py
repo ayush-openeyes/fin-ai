@@ -42,6 +42,7 @@ EVENT_JOB_UPSERTED = "job.upserted"
 EVENT_APPLICATION_STAGE = "application.stage_changed"
 EVENT_ACTION_REQUESTED = "action.requested"
 EVENT_INTERVIEW_UPSERTED = "interview.upserted"
+EVENT_APPLICATION_UPSERTED = "application.upserted"  # every candidate, analysed or not
 # Fin AI -> Ingenium (plus every forwarded ``candidate.*`` activity type)
 EVENT_APPLICATION_LINKED = "application.linked"
 EVENT_ANALYSIS_FAILED = "analysis.failed"

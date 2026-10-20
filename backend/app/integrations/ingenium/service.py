@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from ... import models
 from ...config import settings
-from ...models import Application, ResumeBatch, ResumeUpload, Role, User
+from ...models import Application, Candidate, ResumeBatch, ResumeUpload, Role, User
 from ...services import recruitment_service as rs
 from ...services.upload_safety import MAX_UPLOAD_BYTES, safe_filename
 from . import contract
@@ -222,12 +222,23 @@ def claim_linked_roles(db: Session) -> int:
 
 # ── Stage mirroring ──────────────────────────────────────────────────────
 
+#: Ingenium's per-round board stages (pipeline spine) all read as an interview.
+_INGENIUM_ROUND_STAGES = frozenset({"Technical", "Practical 1", "Practical 2", "Managerial"})
+
+
+def finai_stage_for(ingenium_stage: Any) -> Optional[str]:
+    stage = str(ingenium_stage or "")
+    if stage in _INGENIUM_ROUND_STAGES:
+        return models.STAGE_INTERVIEW
+    return contract.INGENIUM_TO_FINAI_STAGE.get(stage)
+
+
 def mirror_stage(db: Session, org_id: int, data: Dict[str, Any], event_id: str) -> str:
     try:
         external_id = int(data["application_id"])
     except (KeyError, TypeError, ValueError):
         raise Rejected(422, "application_id is required")
-    target = contract.INGENIUM_TO_FINAI_STAGE.get(str(data.get("stage")))
+    target = finai_stage_for(data.get("stage"))
     if target is None:
         raise Rejected(422, f"Unknown Ingenium stage {data.get('stage')!r}")
     link = get_link(db, LINK_APPLICATION, org_id, external_id)
@@ -243,7 +254,7 @@ def mirror_stage(db: Session, org_id: int, data: Dict[str, Any], event_id: str) 
         raise Rejected(503, "Fin AI is still processing this application's resume")
     if version is not None:
         link.last_version = version
-    if contract.FINAI_TO_INGENIUM_STAGE.get(app.stage) == data.get("stage"):
+    if app.stage == target or contract.FINAI_TO_INGENIUM_STAGE.get(app.stage) == data.get("stage"):
         return "unchanged"  # e.g. Fin AI's SHORTLISTED already reads as Ingenium's Screening
 
     current = app.stage
@@ -262,6 +273,99 @@ def mirror_stage(db: Session, org_id: int, data: Dict[str, Any], event_id: str) 
         payload={"from": current, "to": target, "source": "ingenium"},
         dedupe_key=f"ingenium:{event_id}",
     )
+    return "mirrored"
+
+
+# ── Candidates (every application, analysed or not) ──────────────────────
+
+SOURCE_INGENIUM = "ingenium"
+
+
+def _clean(value: Any, limit: int = 320) -> Optional[str]:
+    text = " ".join(str(value or "").split())[:limit]
+    return text or None
+
+
+def _apply_identity(candidate: Candidate, info: Dict[str, Any], *, overwrite: bool) -> None:
+    """Ingenium is the system of record for a candidate it created here, so its
+    values win. For a person Fin AI already knew (matched by email or by name
+    and phone) Ingenium only fills blanks: Fin AI's resume-parsed details stay."""
+    fields = {
+        "name": _clean(info.get("name"), 200),
+        "email": _clean(info.get("email")),
+        "phone": _clean(info.get("phone"), 50),
+        "location": _clean(info.get("location"), 255),
+        "current_role": _clean(info.get("designation"), 255),
+    }
+    for column, value in fields.items():
+        if value and (overwrite or not getattr(candidate, column)):
+            setattr(candidate, column, value)
+    candidate.email_key = rs.normalize_email(candidate.email) or candidate.email_key
+    candidate.name_key = rs.normalize_name(candidate.name) or candidate.name_key
+    candidate.phone_key = rs.normalize_phone(candidate.phone) or candidate.phone_key
+
+
+def mirror_application(db: Session, org_id: int, data: Dict[str, Any], event_id: str) -> str:
+    """An Ingenium application, with or without a resume. Creates the Fin AI
+    candidate + application (not analysed: no AI cost) and tells Ingenium they
+    are linked, so stage and interview changes follow and "Run AI analysis"
+    later scores this same record. Re-sent on candidate edits to refresh it."""
+    try:
+        external_id = int(data["application_id"])
+    except (KeyError, TypeError, ValueError):
+        raise Rejected(422, "application_id is required")
+    info = data.get("candidate") or {}
+    if not _clean(info.get("name"), 200):
+        raise Rejected(422, "candidate.name is required")
+
+    link = get_link(db, LINK_APPLICATION, org_id, external_id)
+    app = db.get(Application, link.local_id) if link else None
+    if app is not None:
+        candidate = db.get(Candidate, app.candidate_id)
+        if candidate is not None:
+            _apply_identity(candidate, info, overwrite=candidate.source == SOURCE_INGENIUM)
+        return "updated"
+
+    role = upsert_job(db, org_id, data.get("job") or {}, update_existing=False)
+    email_key = rs.normalize_email(_clean(info.get("email")))
+    phone_key = rs.normalize_phone(_clean(info.get("phone"), 50))
+    name_key = rs.normalize_name(_clean(info.get("name"), 200))
+    candidate = rs.find_matching_candidate(db, email_key=email_key, name_key=name_key, phone_key=phone_key)
+    if candidate is None:
+        candidate = Candidate(id=str(uuid.uuid4()), source=SOURCE_INGENIUM)
+        _apply_identity(candidate, info, overwrite=True)
+        db.add(candidate)
+        db.flush()
+    else:
+        _apply_identity(candidate, info, overwrite=False)
+
+    app = db.query(Application).filter(
+        Application.candidate_id == candidate.id, Application.job_id == role.id
+    ).first()
+    if app is None:
+        app = Application(
+            id=str(uuid.uuid4()), candidate_id=candidate.id, job_id=role.id,
+            stage=finai_stage_for(data.get("stage")) or models.STAGE_APPLIED,
+            analysis_status=rs.ANALYSIS_NOT_REQUESTED,
+        )
+        db.add(app)
+        db.flush()
+        rs.record_activity(
+            db, candidate_id=candidate.id, application_id=app.id, job_id=role.id,
+            event_type="candidate.created", actor_type=rs.ACTOR_HR, actor_user_id=service_user(db).id,
+            summary="Added from Ingenium (resume not analysed yet)",
+            payload={"source": SOURCE_INGENIUM}, dedupe_key=f"ingenium:{event_id}",
+        )
+    link = set_link(db, LINK_APPLICATION, org_id, external_id, app.id)
+
+    from .relay import _data, enqueue  # relay imports this module
+
+    enqueue(db, org_id, f"finai:mirrored:{app.id}:{external_id}", contract.EVENT_APPLICATION_LINKED,
+            _data(db, external_id, app, {
+                "event_type": contract.EVENT_APPLICATION_LINKED,
+                "summary": "Candidate added to Fin AI (resume not analysed yet)",
+                "actor_type": rs.ACTOR_SYSTEM,
+            }))
     return "mirrored"
 
 
@@ -360,7 +464,9 @@ def _analyze(db: Session, org_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
     from ...api.recruitment import RESUME_DIR, _dispatch, _looks_like_pdf
 
     external_id = int(data["application_id"])
-    if get_link(db, LINK_APPLICATION, org_id, external_id):
+    linked = get_link(db, LINK_APPLICATION, org_id, external_id)
+    mirrored = db.get(Application, linked.local_id) if linked else None
+    if linked is not None and not (mirrored is not None and mirrored.analysis_status == rs.ANALYSIS_NOT_REQUESTED):
         raise Rejected(409, "Fin AI has already analysed this application")
     pending = get_link(db, LINK_UPLOAD, org_id, external_id)
     if pending is not None:
@@ -368,6 +474,8 @@ def _analyze(db: Session, org_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
         if in_flight is not None and in_flight.status in ("queued", "processing"):
             raise Rejected(409, "Fin AI is already analysing this application's resume")
     role = upsert_job(db, org_id, data.get("job") or {}, update_existing=False)
+    if mirrored is not None:
+        role = db.get(Role, mirrored.job_id) or role  # score the record that already exists
     if role.status == "closed":
         raise Rejected(409, "This job is closed in Ingenium, so Fin AI will not analyse resumes for it")
 
@@ -399,6 +507,9 @@ def _analyze(db: Session, org_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
     upload = ResumeUpload(
         id=upload_id, batch_id=batch.id, job_id=role.id, original_filename=name,
         stored_path=stored, status="queued",
+        # Pin the resume to the mirrored person, so analysis scores that record
+        # even if the resume's email differs from what Ingenium holds.
+        candidate_id=mirrored.candidate_id if mirrored is not None else None,
     )
     db.add(upload)
     set_link(db, LINK_UPLOAD, org_id, external_id, upload.id)
@@ -502,6 +613,8 @@ def apply_event(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
         outcome = {"status": mirror_stage(db, org_id, data, event_id)}
     elif event_type == contract.EVENT_INTERVIEW_UPSERTED:
         outcome = {"status": upsert_interview(db, org_id, data, event_id)}
+    elif event_type == contract.EVENT_APPLICATION_UPSERTED:
+        outcome = {"status": mirror_application(db, org_id, data, event_id)}
     else:
         raise Rejected(422, f"Unknown event type {event_type!r}")
     db.add(IngeniumInboundEvent(event_id=event_id, event_type=event_type))

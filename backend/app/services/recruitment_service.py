@@ -750,6 +750,15 @@ def process_resume_upload(db: Session, upload_id: str) -> Dict[str, Any]:
 
 MAX_WRITE_ATTEMPTS = 3
 
+#: An application that exists (mirrored from Ingenium) but whose resume has
+#: never been analysed. The next upload for it scores it instead of being
+#: treated as a duplicate.
+ANALYSIS_NOT_REQUESTED = "not_requested"
+
+
+def _awaits_analysis(app: Optional[Application]) -> bool:
+    return app is not None and app.analysis_status == ANALYSIS_NOT_REQUESTED
+
 
 def _process_claimed_upload(db: Session, upload: ResumeUpload) -> Dict[str, Any]:
     # Local import: hiring_service pulls in the LLM stack, which the API
@@ -788,7 +797,7 @@ def _process_claimed_upload(db: Session, upload: ResumeUpload) -> Dict[str, Any]
     # ── Existing AI: match against the JD, only when a new application will exist. ──
     candidate, existing_app = _resolve_existing(db, upload_id, job_id, email_key, name_key, phone_key)
     match, skip_reason = None, None
-    if existing_app is None:
+    if existing_app is None or _awaits_analysis(existing_app):
         if requirement:
             match = hiring_service.match_candidate_to_requirement(
                 {"name": fields.get("name"), "experience": fields.get("experience"),
@@ -845,7 +854,12 @@ def _write_phase(db, upload_id, job_id, filename, fields, match, skip_reason, em
         _apply_candidate_fields(candidate, fields, email_key, name_key, phone_key, upload)
 
     created_application = False
+    scored_existing = False
     application = existing_app
+    if _awaits_analysis(application):
+        for column, value in build_score_update(fields, match, skip_reason).items():
+            setattr(application, column, value)
+        scored_existing = True
     if application is None:
         application = Application(id=str(uuid.uuid4()), candidate_id=candidate.id, job_id=job_id, stage=STAGE_PROCESSING)
         db.add(application)
@@ -867,16 +881,17 @@ def _write_phase(db, upload_id, job_id, filename, fields, match, skip_reason, em
                  else f"Resume re-uploaded ({filename}); profile details refreshed"),
         dedupe_key=f"resume_processed:{upload_id}", **activity_base,
     )
-    if created_application:
+    if created_application or scored_existing:
         record_activity(
             db, event_type="candidate.analysis_completed", actor_type=ACTOR_AI,
             summary=_analysis_summary(application),
             payload={"score_provenance": application.score_provenance, "analysis_status": application.analysis_status},
             dedupe_key=f"analysis:{application.id}", **activity_base,
         )
-        transition_stage(
-            db, application, STAGE_APPLIED, actor_type=ACTOR_SYSTEM, dedupe_key=f"auto_applied:{application.id}",
-        )
+        if created_application:
+            transition_stage(
+                db, application, STAGE_APPLIED, actor_type=ACTOR_SYSTEM, dedupe_key=f"auto_applied:{application.id}",
+            )
 
     # An upload that already produced this application and is simply being
     # replayed (a retry after a crash past the commit, a forced re-dispatch) is
@@ -884,7 +899,7 @@ def _write_phase(db, upload_id, job_id, filename, fields, match, skip_reason, em
     # application that already exists is.
     replay = existing_app is not None and upload.application_id == existing_app.id
     upload.candidate_id, upload.application_id = candidate.id, application.id
-    upload.status = "parsed" if (created_application or replay) else "duplicate"
+    upload.status = "parsed" if (created_application or replay or scored_existing) else "duplicate"
     upload.error = None
     upload.updated_at = _utcnow()
 
