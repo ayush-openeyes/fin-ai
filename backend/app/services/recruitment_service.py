@@ -961,16 +961,25 @@ def _apply_candidate_fields(row: Candidate, fields, email_key, name_key, phone_k
         if value not in (None, "", []):
             setattr(row, attr, value)
 
-    put("email", fields.get("email"))
-    row.email_key = email_key or row.email_key
+    # Ingenium is the system of record for a candidate it created here: the
+    # resume may carry another spelling, an old email, or (by mistake) someone
+    # else's details. Identity is then only filled in where blank; everything
+    # the resume adds (skills, summary, history) is still applied.
+    from_ingenium = row.source == "ingenium"
+
+    def put_identity(attr, value, key_attr, key):
+        if from_ingenium and getattr(row, attr):
+            return
+        put(attr, value)
+        setattr(row, key_attr, key or getattr(row, key_attr))
+
+    put_identity("email", fields.get("email"), "email_key", email_key)
     # A degraded parse derives "name" from the first line of raw text (or the
     # filename). That is fine for a brand-new profile, but must never overwrite
     # a name an earlier, properly parsed resume already established.
     if not (fields.get("degraded") and row.name):
-        put("name", fields.get("name"))
-        row.name_key = name_key or row.name_key
-    put("phone", fields.get("phone"))
-    row.phone_key = phone_key or row.phone_key
+        put_identity("name", fields.get("name"), "name_key", name_key)
+    put_identity("phone", fields.get("phone"), "phone_key", phone_key)
     put("location", fields.get("location"))
     put("current_role", fields.get("current_role"))
     experience = fields.get("experience")

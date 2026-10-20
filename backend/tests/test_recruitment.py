@@ -1217,3 +1217,28 @@ def test_upload_for_a_mirrored_unanalysed_application_scores_it(db, tmp_path, fa
     kinds = [a.event_type for a in db.query(CandidateActivity).filter_by(application_id=app.id)]
     assert "candidate.analysis_completed" in kinds
     assert db.query(Application).count() == 1
+
+
+def test_analysis_keeps_ingenium_identity_but_adds_resume_details(db, tmp_path, fake_ai):
+    # Ingenium owns who the candidate is. A resume carrying another name or
+    # email (an old CV, or the wrong file) must not rename the Fin AI record.
+    job = make_job(db)
+    cand = Candidate(id=str(uuid.uuid4()), name="Anand Prakash", email="anand@example.com",
+                     email_key="anand@example.com", source="ingenium")
+    db.add(cand)
+    db.flush()
+    app = Application(id=str(uuid.uuid4()), candidate_id=cand.id, job_id=job.id,
+                      stage="APPLIED", analysis_status=rs.ANALYSIS_NOT_REQUESTED)
+    db.add(app)
+    db.commit()
+    PROFILES["het.pdf"] = profile(name="Het Shah", email="het@example.com", phone="+91 99999 11111")
+    up = queue_upload(db, job, tmp_path, filename="het.pdf")
+    up.candidate_id = cand.id
+    db.commit()
+
+    rs.process_resume_upload(db, up.id)
+
+    db.refresh(cand)
+    assert (cand.name, cand.email, cand.email_key) == ("Anand Prakash", "anand@example.com", "anand@example.com")
+    assert cand.phone == "+91 99999 11111"  # blank before, so filled from the resume
+    assert cand.skills and cand.resume_file_path  # resume details and file are applied
