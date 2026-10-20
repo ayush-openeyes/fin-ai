@@ -44,7 +44,7 @@ from .models import (
     IngeniumOutbox,
     IngeniumSyncState,
 )
-from .service import events_url_allowed, is_active
+from .service import claim_linked_roles, events_url_allowed, is_active
 
 logger = logging.getLogger(__name__)
 
@@ -407,6 +407,17 @@ def start_relay(session_factory) -> Optional[Relay]:
                 "32 chars, or INGENIUM_ORG_IDS unset"
             )
         return None
+    try:
+        db = session_factory()
+        try:
+            claimed = claim_linked_roles(db)
+            db.commit()
+        finally:
+            db.close()
+        if claimed:
+            logger.info("[ingenium] gave %d synced role(s) an owner so Positions shows them", claimed)
+    except Exception as exc:  # never block the relay on this housekeeping
+        logger.warning("[ingenium] could not claim synced roles: %s", exc)
     relay = Relay(session_factory)
     relay.start()
     return relay

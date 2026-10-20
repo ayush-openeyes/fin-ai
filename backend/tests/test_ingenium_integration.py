@@ -649,3 +649,66 @@ def test_resend_with_same_time_does_not_log_a_false_reschedule(client, bridge_on
     events = [a.event_type for a in db.query(models.CandidateActivity).filter_by(application_id=app.id)]
     assert events == ["candidate.interview_scheduled"]  # no false "moved" entry
     db.close()
+
+
+# ── Synced roles show under Positions ─────────────────────────────────────
+
+def _positions_for(db, role_name):
+    """What Fin AI's HR Positions list returns for a user of that role."""
+    from app.api import recruitment
+
+    user = models.User(id=str(uuid.uuid4()), email=f"{role_name}-{uuid.uuid4().hex[:6]}@finai.test", name=role_name, role=role_name)
+    db.add(user)
+    db.commit()
+    return [j["title"] for j in recruitment.list_jobs(db=db, user=user)["jobs"]]
+
+
+def test_synced_job_is_listed_under_positions(client, bridge_on, db_factory):
+    # Positions hides unowned (agent-created) roles; synced roles used to be
+    # created unowned, so they were in the database but nobody could see them.
+    assert post(client, job_event(job_id=24, title="Dussehra")).status_code == 200
+    db = db_factory()
+    role = db.query(models.Role).filter_by(title="Dussehra").one()
+    owner = db.get(models.User, role.created_by)
+    assert owner.email == settings.INGENIUM_SERVICE_USER_EMAIL and owner.role == models.HR_ADMIN
+    assert "Dussehra" in _positions_for(db, models.HR_ADMIN)
+    assert "Dussehra" in _positions_for(db, models.RECRUITER)
+    db.close()
+
+
+def test_roles_synced_before_the_fix_are_claimed_but_agent_roles_are_not(bridge_on, db_factory, monkeypatch):
+    from app.integrations.ingenium import service
+
+    db = db_factory()
+    synced = models.Role(id=str(uuid.uuid4()), title="Old synced role", status="open")
+    agent = models.Role(id=str(uuid.uuid4()), title="Agent-made role", status="open")
+    db.add_all([synced, agent])
+    db.flush()
+    service.set_link(db, LINK_JOB, ORG, 99, synced.id)
+    db.commit()
+    synced_id, agent_id = synced.id, agent.id
+    assert "Old synced role" not in _positions_for(db, models.HR_ADMIN)
+
+    monkeypatch.setattr(relay.Relay, "start", lambda self: None)  # no background thread
+    assert relay.start_relay(db_factory) is not None
+    db.close()
+
+    db = db_factory()
+    assert db.get(models.Role, synced_id).created_by is not None
+    assert db.get(models.Role, agent_id).created_by is None  # agent rows stay agent rows
+    assert "Old synced role" in _positions_for(db, models.HR_ADMIN)
+    assert service.claim_linked_roles(db) == 0  # idempotent
+    db.close()
+
+
+def test_existing_unowned_synced_role_is_claimed_on_its_next_update(client, bridge_on, db_factory):
+    assert post(client, job_event(job_id=31, title="Legacy")).status_code == 200
+    db = db_factory()
+    role = db.query(models.Role).filter_by(title="Legacy").one()
+    role.created_by = None  # as synced before the fix
+    db.commit()
+    db.close()
+    assert post(client, job_event(job_id=31, title="Legacy", event_id="again")).status_code == 200
+    db = db_factory()
+    assert db.query(models.Role).filter_by(title="Legacy").one().created_by is not None
+    db.close()

@@ -171,10 +171,18 @@ def upsert_job(
 
     link = get_link(db, LINK_JOB, org_id, job_id)
     role = db.get(Role, link.local_id) if link else None
+    if role is not None and role.created_by is None:
+        role.created_by = service_user(db).id  # see claim_linked_roles()
     if role is not None and (not update_existing or _is_stale(link, version)):
         return role
     if role is None:
-        role = Role(id=str(uuid.uuid4()), title=_free_title(db, title, job_id, None))
+        role = Role(
+            id=str(uuid.uuid4()),
+            title=_free_title(db, title, job_id, None),
+            # Owned, so the HR Positions list shows it (it hides unowned,
+            # agent-created roles) and agents only fill its blanks.
+            created_by=service_user(db).id,
+        )
         db.add(role)
         db.flush()
         link = set_link(db, LINK_JOB, org_id, job_id, role.id)
@@ -189,6 +197,27 @@ def upsert_job(
         link.last_version = version
     db.flush()
     return role
+
+
+def claim_linked_roles(db: Session) -> int:
+    """Give every Ingenium-synced role that still has no owner the service
+    user as owner. Fin AI's Positions list hides unowned roles (it treats them
+    as agent-created), so roles synced before owners were set were invisible
+    there. Idempotent; returns how many were claimed."""
+    roles = (
+        db.query(Role)
+        .filter(
+            Role.created_by.is_(None),
+            Role.id.in_(db.query(IngeniumLink.local_id).filter(IngeniumLink.entity_type == LINK_JOB)),
+        )
+        .all()
+    )
+    if roles:
+        owner = service_user(db).id
+        for role in roles:
+            role.created_by = owner
+        db.flush()
+    return len(roles)
 
 
 # ── Stage mirroring ──────────────────────────────────────────────────────
