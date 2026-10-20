@@ -11,10 +11,10 @@ import { ErrorBanner } from "@/components/ui/error-banner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import {
-  errorMessage, getApplication360, setStage, openResume,
+  errorMessage, getApplication360, setStage, openResume, recordRoundOutcome,
   createOffer, updateOffer,
   sendWhatsAppMessage, triggerTelephonicCall,
-  type Application360, type OfferInfo, type Stage,
+  type Application360, type OfferInfo, type RoundOutcome, type Stage,
 } from "@/lib/recruitmentApi";
 import { NEXT_STAGES, STAGE_LABEL, STAGE_TONE } from "@/app/(products)/recruitment/_components/stages";
 import { useRecruitment } from "@/app/(products)/recruitment/_components/RecruitmentShell";
@@ -569,6 +569,56 @@ const TABS = [
   { id: "activity", label: "Activity" },
 ] as const;
 
+const ROUND_OUTCOMES: { key: RoundOutcome; label: string; confirm: string; primary?: boolean }[] = [
+  { key: "not_shortlisted", label: "Not shortlisted", confirm: "Mark this candidate as not shortlisted? Ingenium will take them out of the pipeline." },
+  { key: "next_stage", label: "Next stage", confirm: "Move this candidate to the next round? Ingenium's board will advance them.", primary: true },
+  { key: "offer", label: "Offer", confirm: "Move this candidate to Offer? Ingenium's board will move them to Offer." },
+];
+const OUTCOME_CLOSED: Stage[] = ["OFFER", "HIRED", "REJECTED", "WITHDRAWN"];
+
+/** End of a round, for candidates Ingenium owns: three outcomes, and
+ * Ingenium's Kanban board follows whichever is chosen. */
+function RoundOutcomeBar({ applicationId, stage, onDone }: { applicationId: string; stage: Stage; onDone: () => void }) {
+  const [busy, setBusy] = useState<RoundOutcome | null>(null);
+  const { toast } = useToast();
+  if (OUTCOME_CLOSED.includes(stage)) return null;
+  const choose = async (o: (typeof ROUND_OUTCOMES)[number]) => {
+    if (!window.confirm(o.confirm)) return;
+    setBusy(o.key);
+    try {
+      await recordRoundOutcome(applicationId, o.key);
+      toast("success", `${o.label} recorded. Ingenium's board will update within a minute.`);
+      onDone();
+    } catch (err) {
+      toast("error", errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <section aria-label="Round outcome" className="flex flex-col gap-3 rounded-lg border border-zinc-200 bg-white px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <p className="text-[13px] font-medium text-zinc-900">Round outcome</p>
+        <p className="text-xs text-zinc-500">Synced with Ingenium: its Kanban board follows the outcome you choose.</p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {ROUND_OUTCOMES.map((o) => (
+          <Button
+            key={o.key}
+            variant={o.primary ? undefined : "outline"}
+            disabled={busy !== null}
+            onClick={() => choose(o)}
+            className={o.primary ? btnPrimary : btnSecondary}
+          >
+            {busy === o.key ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
+            {o.label}
+          </Button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export default function CandidateDetailPage() {
   const { jobId, appId } = useParams<{ jobId: string; appId: string }>();
   const [loaded, setLoaded] = useState<LoadState>(null);
@@ -715,6 +765,10 @@ export default function CandidateDetailPage() {
           <Metric label="AI recommendation" value={application.analysis.recommendation || "—"} hint="HR makes the decision" />
         </div>
       </section>
+
+      {data.ingenium?.linked && can("decide") && (
+        <RoundOutcomeBar applicationId={application.id} stage={application.stage} onDone={reload} />
+      )}
 
       {/* Tabs */}
       <div

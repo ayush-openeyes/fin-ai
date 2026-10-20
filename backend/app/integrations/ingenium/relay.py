@@ -235,9 +235,13 @@ def forward_activity(db: Session) -> int:
         app = db.get(Application, activity.application_id)
         if app is None:
             continue
-        data = _data(db, link.external_id, app, {
+        forwarded = {
             "event_type": activity.event_type, "summary": activity.summary, "actor_type": activity.actor_type,
-        })
+        }
+        if activity.event_type == "candidate.round_outcome":
+            forwarded["outcome"] = (activity.payload or {}).get("outcome")
+            forwarded["by"] = (activity.payload or {}).get("by")
+        data = _data(db, link.external_id, app, forwarded)
         if enqueue(db, link.external_org_id, f"finai:activity:{activity.id}", activity.event_type, data):
             queued += 1
     db.commit()

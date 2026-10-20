@@ -93,6 +93,11 @@ class StageIn(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
 
 
+class RoundOutcomeIn(BaseModel):
+    outcome: str = Field(..., pattern="^(not_shortlisted|next_stage|offer)$")
+    note: Optional[str] = Field(None, max_length=300)
+
+
 class UserRoleIn(BaseModel):
     role: str
 
@@ -522,6 +527,27 @@ def set_stage(
     return _application_out(app, cand, user)
 
 
+@router.post("/applications/{application_id}/round-outcome")
+def round_outcome(
+    application_id: str, body: RoundOutcomeIn, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """End a round for a candidate synced from Ingenium: Not shortlisted, Next
+    stage, or Offer. An HR decision; Ingenium's Kanban board follows it."""
+    from ..integrations.ingenium import service as bridge
+
+    app = rs.get_application_for_user(db, user, application_id, rs.ACTION_DECIDE)
+    try:
+        result = bridge.record_round_outcome(db, app, user, body.outcome, body.note or "")
+    except bridge.Rejected as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    except rs.InvalidTransition as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc))
+    db.commit()
+    return result
+
+
 # ── Candidate 360 ────────────────────────────────────────────────────────
 
 def _activity_out(a: CandidateActivity) -> Dict[str, Any]:
@@ -716,7 +742,17 @@ def application_360(
         "whatsapp_messages": whatsapp_messages,
         "telephonic_calls": telephonic_calls,
         "activity": activity,
+        "ingenium": _ingenium_link_info(db, app.id),
     }
+
+
+def _ingenium_link_info(db: Session, application_id: str) -> Dict[str, Any]:
+    from ..integrations.ingenium import service as bridge
+
+    if not bridge.is_active():
+        return {"linked": False}
+    link = bridge.ingenium_link_for(db, application_id)
+    return {"linked": link is not None, "application_id": link.external_id if link else None}
 
 
 @router.post("/seed-demo")

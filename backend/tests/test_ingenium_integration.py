@@ -828,3 +828,114 @@ def test_analysis_is_still_refused_once_analysed(client, bridge_on, db_factory):
     db.close()
     response = post(client, action_event("analyze", application_id=21))
     assert response.status_code == 409
+
+
+# ── Round outcome (Fin AI decides a round; Ingenium's board follows) ──────
+
+def _hr(db):
+    user = models.User(id=str(uuid.uuid4()), email=f"hr-{uuid.uuid4().hex[:6]}@finai.test", name="Hema HR",
+                       role=models.HR_ADMIN)
+    db.add(user)
+    db.commit()
+    return user
+
+
+@pytest.mark.parametrize("start, outcome, final", [
+    (models.STAGE_APPLIED, "next_stage", models.STAGE_INTERVIEW),
+    (models.STAGE_INTERVIEW, "next_stage", models.STAGE_INTERVIEW),
+    (models.STAGE_INTERVIEW, "offer", models.STAGE_OFFER),
+    (models.STAGE_SHORTLISTED, "not_shortlisted", models.STAGE_REJECTED),
+])
+def test_round_outcome_moves_fin_ai_and_is_forwarded_with_the_outcome(bridge_on, db_factory, start, outcome, final):
+    from app.integrations.ingenium import service
+
+    db = db_factory()
+    app = make_linked_application(db, stage=start)
+    app = db.get(models.Application, app.id)
+    db.add(IngeniumSyncState(key=relay.CURSOR_ACTIVITY,
+                             cursor_ts=datetime.now(timezone.utc) - timedelta(hours=1), cursor_id=""))
+    db.commit()
+    result = service.record_round_outcome(db, app, _hr(db), outcome, "strong panel")
+    db.commit()
+    assert result["stage"] == final and db.get(models.Application, app.id).stage == final
+    act = db.query(models.CandidateActivity).filter_by(application_id=app.id, event_type="candidate.round_outcome").one()
+    assert act.payload["outcome"] == outcome and "Hema HR" in act.summary
+    monkeypatch_settle = relay.SETTLE_SECONDS
+    relay.SETTLE_SECONDS = 0
+    try:
+        relay.forward_activity(db)
+    finally:
+        relay.SETTLE_SECONDS = monkeypatch_settle
+    sent = [o.payload for o in db.query(IngeniumOutbox).all() if o.event_type == "candidate.round_outcome"]
+    assert sent and sent[0]["data"]["activity"]["outcome"] == outcome
+    assert sent[0]["data"]["ingenium_application_id"] == 21
+    db.close()
+
+
+def test_round_outcome_needs_an_ingenium_candidate_and_an_open_pipeline(bridge_on, db_factory):
+    from app.integrations.ingenium import service
+
+    db = db_factory()
+    linked = db.get(models.Application, make_linked_application(db, stage=models.STAGE_REJECTED).id)
+    with pytest.raises(service.Rejected) as finished:
+        service.record_round_outcome(db, linked, _hr(db), "offer")
+    assert finished.value.status_code == 409
+    role = models.Role(id=str(uuid.uuid4()), title="Local", status="open")
+    cand = models.Candidate(id=str(uuid.uuid4()), name="Only Fin AI")
+    db.add_all([role, cand])
+    db.flush()
+    local = models.Application(id=str(uuid.uuid4()), candidate_id=cand.id, job_id=role.id, stage=models.STAGE_APPLIED)
+    db.add(local)
+    db.commit()
+    with pytest.raises(service.Rejected) as unlinked:
+        service.record_round_outcome(db, local, _hr(db), "next_stage")
+    assert unlinked.value.status_code == 409
+    with pytest.raises(service.Rejected):
+        service.record_round_outcome(db, linked, _hr(db), "maybe")
+    db.close()
+
+
+def test_upcoming_interviews_query_is_signed_scoped_and_future_only(client, bridge_on, db_factory):
+    from app.integrations.ingenium import service
+
+    db = db_factory()
+    app = db.get(models.Application, make_linked_application(db).id)
+    soon = datetime.now(timezone.utc) + timedelta(days=2)
+    past = datetime.now(timezone.utc) - timedelta(days=2)
+    ivs = [
+        models.Interview(id="iv-ai", application_id=app.id, candidate_id=app.candidate_id, job_id=app.job_id,
+                         mode="ai_screening", scheduled_at=soon, status="scheduled"),
+        models.Interview(id="iv-past", application_id=app.id, candidate_id=app.candidate_id, job_id=app.job_id,
+                         mode="telephonic", scheduled_at=past, status="scheduled"),
+        models.Interview(id="iv-cancel", application_id=app.id, candidate_id=app.candidate_id, job_id=app.job_id,
+                         mode="human", scheduled_at=soon, status="cancelled"),
+        models.Interview(id="iv-mirror", application_id=app.id, candidate_id=app.candidate_id, job_id=app.job_id,
+                         mode="human", scheduled_at=soon, status="scheduled"),
+    ]
+    db.add_all(ivs)
+    service.set_link(db, "interview", ORG, 501, "iv-mirror")  # came from Ingenium
+    db.commit()
+    db.close()
+
+    def ask(org, secret=SECRET):
+        body = json.dumps({"query": "upcoming_interviews", "organization_id": org}).encode()
+        headers = contract.signed_headers(secret, contract.TO_FINAI, body, "q")
+        return client.post("/api/v1/integrations/ingenium/query", content=body, headers=headers)
+
+    ok = ask(ORG)
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["total"] == 1
+    assert [i["id"] for i in ok.json()["interviews"]] == ["iv-ai"]
+    assert ok.json()["interviews"][0]["candidate_name"] == "Dana Lee"
+    assert ask(ORG, secret="wrong-secret-" + "x" * 40).status_code == 401
+    assert ask(ORG + 1).status_code == 404
+
+
+def test_candidate_page_says_whether_it_is_synced(bridge_on, db_factory):
+    from app.api import recruitment
+
+    db = db_factory()
+    app = make_linked_application(db)
+    assert recruitment._ingenium_link_info(db, app.id) == {"linked": True, "application_id": 21}
+    assert recruitment._ingenium_link_info(db, "nope") == {"linked": False, "application_id": None}
+    db.close()

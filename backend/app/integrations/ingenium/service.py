@@ -369,6 +369,120 @@ def mirror_application(db: Session, org_id: int, data: Dict[str, Any], event_id:
     return "mirrored"
 
 
+# ── Round outcome (a person in Fin AI decides; Ingenium's board follows) ──
+
+ROUND_OUTCOMES = ("not_shortlisted", "next_stage", "offer")
+EVENT_ROUND_OUTCOME = "candidate.round_outcome"
+_OUTCOME_LABEL = {"not_shortlisted": "Not shortlisted", "next_stage": "Next stage", "offer": "Offer"}
+_FINAI_TARGET = {
+    "not_shortlisted": models.STAGE_REJECTED,
+    "offer": models.STAGE_OFFER,
+    "next_stage": models.STAGE_INTERVIEW,
+}
+_FINISHED = frozenset({models.STAGE_REJECTED, models.STAGE_WITHDRAWN, models.STAGE_HIRED})
+
+
+def _stage_path(current: str, target: str) -> Optional[list]:
+    """Shortest chain of legal Fin AI transitions from current to target."""
+    if current == target:
+        return []
+    queue, seen = [(current, [])], {current}
+    while queue:
+        stage, path = queue.pop(0)
+        for nxt in sorted(rs.STAGE_TRANSITIONS.get(stage, ())):
+            if nxt in seen:
+                continue
+            if nxt == target:
+                return path + [nxt]
+            seen.add(nxt)
+            queue.append((nxt, path + [nxt]))
+    return None
+
+
+def ingenium_link_for(db: Session, application_id: str) -> Optional[IngeniumLink]:
+    return db.query(IngeniumLink).filter(
+        IngeniumLink.entity_type == LINK_APPLICATION, IngeniumLink.local_id == application_id
+    ).first()
+
+
+def record_round_outcome(db: Session, app: Application, user: User, outcome: str, note: str = "") -> Dict[str, Any]:
+    """HR closes a round in Fin AI with one of three outcomes. Fin AI's own
+    stage follows (via the normal stage machine, as a person) and the outcome
+    is recorded as an activity, which the relay forwards to Ingenium, where it
+    moves the candidate's tile on the board."""
+    if outcome not in ROUND_OUTCOMES:
+        raise Rejected(422, f"outcome must be one of {', '.join(ROUND_OUTCOMES)}")
+    if ingenium_link_for(db, app.id) is None:
+        raise Rejected(409, "This candidate is not synced with Ingenium")
+    if app.stage in _FINISHED:
+        raise Rejected(409, f"The candidate is already {rs._STAGE_LABEL.get(app.stage, app.stage)}")
+    target = _FINAI_TARGET[outcome]
+    if outcome == "next_stage" and app.stage in (models.STAGE_INTERVIEW, models.STAGE_SELECTED):
+        path: list = []  # already interviewing: the next round is Ingenium's board move
+    elif outcome == "offer" and app.stage == models.STAGE_OFFER:
+        raise Rejected(409, "The candidate already has an offer")
+    else:
+        path = _stage_path(app.stage, target) or []
+    for stage in path:
+        rs.transition_stage(db, app, stage, actor_type=rs.ACTOR_HR, actor_user=user,
+                            reason=f"Round outcome: {_OUTCOME_LABEL[outcome]}")
+    who = user.name or user.email or "HR"
+    summary = f"Round outcome in Fin AI: {_OUTCOME_LABEL[outcome]} (by {who})"
+    if note.strip():
+        summary += f" — {note.strip()[:300]}"
+    rs.record_activity(
+        db, candidate_id=app.candidate_id, application_id=app.id, job_id=app.job_id,
+        event_type=EVENT_ROUND_OUTCOME, summary=summary, actor_type=rs.ACTOR_HR, actor_user_id=user.id,
+        payload={"outcome": outcome, "by": user.email, "note": note.strip()[:300]},
+        dedupe_key=f"round_outcome:{uuid.uuid4().hex}",
+    )
+    return {"outcome": outcome, "stage": app.stage}
+
+
+# ── Read: upcoming interviews Fin AI holds for an Ingenium organization ───
+
+def upcoming_interviews(db: Session, org_id: int, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Interviews created in Fin AI itself (AI screening, telephonic, panel)
+    that are still ahead, for candidates synced from this organization.
+    Interviews mirrored *from* Ingenium are left out: Ingenium already has them."""
+    now = now or datetime.now(timezone.utc)
+    mirrored = db.query(IngeniumLink.local_id).filter(IngeniumLink.entity_type == LINK_INTERVIEW)
+    rows = (
+        db.query(models.Interview, IngeniumLink.external_id, Candidate.name, Role.title)
+        .join(IngeniumLink, (IngeniumLink.local_id == models.Interview.application_id)
+              & (IngeniumLink.entity_type == LINK_APPLICATION) & (IngeniumLink.external_org_id == org_id))
+        .join(Candidate, Candidate.id == models.Interview.candidate_id)
+        .join(Role, Role.id == models.Interview.job_id)
+        .filter(models.Interview.status == "scheduled", models.Interview.scheduled_at.isnot(None),
+                models.Interview.id.notin_(mirrored))
+        .order_by(models.Interview.scheduled_at)
+        .all()
+    )
+    items = []
+    for iv, external_id, name, title in rows:
+        when = _as_utc(iv.scheduled_at)
+        if when is None or when <= now:
+            continue
+        items.append({
+            "id": iv.id, "scheduled_at": when.isoformat(), "mode": iv.mode,
+            "candidate_name": name, "job_title": title, "ingenium_application_id": external_id,
+            "duration_minutes": iv.duration_minutes,
+        })
+    return {"total": len(items), "interviews": items[:200]}
+
+
+def run_query(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        org_id = int(payload.get("organization_id"))
+    except (TypeError, ValueError):
+        raise Rejected(422, "organization_id is required")
+    if org_id not in allowed_org_ids():
+        raise Rejected(404, "This Ingenium organization is not enabled here")
+    if payload.get("query") == "upcoming_interviews":
+        return upcoming_interviews(db, org_id)
+    raise Rejected(422, f"Unknown query {payload.get('query')!r}")
+
+
 # ── Interviews ───────────────────────────────────────────────────────────
 
 _INTERVIEW_STATUSES = ("scheduled", "completed", "cancelled")

@@ -302,7 +302,11 @@ export interface Application360 {
   whatsapp_messages?: WhatsAppMessageItem[];
   telephonic_calls?: TelephonicCallItem[];
   activity: ActivityEvent[];
+  /** Present when the Ingenium bridge is on: whether Ingenium owns this candidate. */
+  ingenium?: { linked: boolean; application_id?: number | null };
 }
+
+export type RoundOutcome = "not_shortlisted" | "next_stage" | "offer";
 
 export interface WhatsAppMessageItem {
   id: string;
@@ -574,6 +578,12 @@ export const setStage = (applicationId: string, stage: Stage, reason?: string) =
   request<ApplicationRow>(`/applications/${applicationId}/stage`, {
     method: "POST",
     body: JSON.stringify({ stage, reason: reason || null }),
+  });
+
+export const recordRoundOutcome = (applicationId: string, outcome: RoundOutcome, note?: string) =>
+  request<{ outcome: RoundOutcome; stage: Stage }>(`/applications/${applicationId}/round-outcome`, {
+    method: "POST",
+    body: JSON.stringify({ outcome, note: note || null }),
   });
 
 export const getApplication360 = (applicationId: string) =>
