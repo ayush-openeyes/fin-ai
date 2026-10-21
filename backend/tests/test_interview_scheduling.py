@@ -19,6 +19,14 @@ from app.database import get_db
 from app.main import app
 from app.models import HR_ADMIN, User
 from app.services import email_service, interview_scheduling, interview_transcript, sarvam_service
+from app.api import hiring_ownership
+
+
+@pytest.fixture(autouse=True)
+def _hiring_edits_on(monkeypatch):
+    # Production leaves panel interviews to Ingenium (app/api/hiring_ownership.py);
+    # the panel's own code stays until it is removed, so keep testing it.
+    monkeypatch.setattr(hiring_ownership, "HIRING_EDITS_IN_FINAI", True)
 
 
 @pytest.fixture()

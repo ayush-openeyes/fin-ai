@@ -45,6 +45,8 @@ export interface Job {
   created_at: string | null;
   pipeline: Partial<Record<Stage, number>>;
   total_candidates: number;
+  /** Mirrors an Ingenium job; its candidates come from Ingenium. */
+  synced_from_ingenium?: boolean;
 }
 
 export interface JobInput {

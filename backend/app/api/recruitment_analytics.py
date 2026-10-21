@@ -14,6 +14,7 @@ from ..database import get_db
 from ..models import User
 from ..services import recruitment_analytics as analytics
 from ..services import recruitment_service as rs
+from . import hiring_ownership as ownership
 from .deps import get_current_user
 
 router = APIRouter(prefix="/recruitment/analytics", tags=["recruitment-analytics"])
@@ -22,6 +23,8 @@ DaysParam = Query(default=30, ge=1, le=365)
 
 
 def _require_analytics_access(user: User) -> None:
+    # Hiring analytics are Ingenium's reports now (see hiring_ownership.py).
+    ownership.refuse_if_retired("Recruitment analytics", user.email)
     rs.require_permission(user, rs.ACTION_VIEW_ANALYTICS)
 
 

@@ -29,6 +29,7 @@ from ..models import Application, CallRecord, Candidate, CandidateActivity, Resu
 from ..rate_limit import limiter
 from ..services import recruitment_service as rs
 from ..services.upload_safety import MAX_UPLOAD_BYTES, safe_filename
+from . import hiring_ownership as ownership
 from .deps import get_current_user, require_role
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,7 @@ def _iso(dt) -> Optional[str]:
     return dt.isoformat()
 
 
-def _job_out(job: Role, pipeline: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+def _job_out(job: Role, pipeline: Optional[Dict[str, int]] = None, synced: bool = False) -> Dict[str, Any]:
     pipeline = pipeline or {}
     return {
         "id": job.id, "title": job.title, "department": job.department, "location": job.location,
@@ -125,6 +126,7 @@ def _job_out(job: Role, pipeline: Optional[Dict[str, int]] = None) -> Dict[str, 
         "must_have_skills": job.must_have_skills or [], "preferred_skills": job.preferred_skills or [],
         "status": job.status, "created_by": job.created_by, "created_at": _iso(job.created_at),
         "pipeline": pipeline, "total_candidates": sum(pipeline.values()),
+        "synced_from_ingenium": synced,
     }
 
 
@@ -215,11 +217,13 @@ def list_jobs(db: Session = Depends(get_db), user: User = Depends(get_current_us
         .all()
     )
     counts = rs.pipeline_counts(db, user, [j.id for j in jobs])
-    return {"jobs": [_job_out(j, counts.get(j.id)) for j in jobs]}
+    synced = ownership.synced_job_ids(db, [j.id for j in jobs])
+    return {"jobs": [_job_out(j, counts.get(j.id), j.id in synced) for j in jobs]}
 
 
 @router.post("/jobs", status_code=201)
 def create_job(body: JobIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    ownership.refuse_if_retired("Creating a job", user.email)
     job = rs.create_job(db, user, body.model_dump())
     return _job_out(job, {})
 
@@ -227,11 +231,13 @@ def create_job(body: JobIn, db: Session = Depends(get_db), user: User = Depends(
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     job = rs.get_job_for_user(db, user, job_id, rs.ACTION_VIEW)
-    return _job_out(job, rs.pipeline_counts(db, user, [job.id]).get(job.id))
+    synced = job.id in ownership.synced_job_ids(db, [job.id])
+    return _job_out(job, rs.pipeline_counts(db, user, [job.id]).get(job.id), synced)
 
 
 @router.patch("/jobs/{job_id}")
 def update_job(job_id: str, body: JobPatch, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    ownership.refuse_if_retired("Editing a job", user.email)
     job = rs.get_job_for_user(db, user, job_id, rs.ACTION_EDIT_JOB)
     changes = body.model_dump(exclude_unset=True)
 
@@ -258,6 +264,7 @@ def update_job(job_id: str, body: JobPatch, db: Session = Depends(get_db), user:
 
 @router.delete("/jobs/{job_id}")
 def delete_job(job_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    ownership.refuse_if_retired("Deleting a job", user.email)
     job = rs.get_job_for_user(db, user, job_id, rs.ACTION_EDIT_JOB)
     
     # 1. Activities and linked items for this job
@@ -346,6 +353,10 @@ async def upload_resumes(
     is how a large batch is sent in several requests (nginx caps one request
     body at 25MB)."""
     job = rs.get_job_for_user(db, user, job_id, rs.ACTION_UPLOAD)
+    if job.id in ownership.synced_job_ids(db, [job.id]):
+        # Candidates for an Ingenium job come from Ingenium; an upload here
+        # would create candidates Ingenium never sees.
+        ownership.refuse_if_retired("Adding resumes to a job synced from Ingenium", user.email)
     if job.status == "closed":
         raise HTTPException(status_code=409, detail="This job is closed and no longer accepts resumes.")
     if not files:
@@ -516,6 +527,7 @@ def set_stage(
 ):
     """An HR decision. AI never calls this: the stage machine refuses any
     non-human actor everything except the automatic PROCESSING -> APPLIED."""
+    ownership.refuse_if_retired("Moving a candidate's stage", user.email)
     app = rs.get_application_for_user(db, user, application_id, rs.ACTION_DECIDE)
     try:
         rs.transition_stage(db, app, body.stage, actor_type=rs.ACTOR_HR, actor_user=user, reason=body.reason)
@@ -535,6 +547,7 @@ def round_outcome(
     stage, or Offer. An HR decision; Ingenium's Kanban board follows it."""
     from ..integrations.ingenium import service as bridge
 
+    ownership.refuse_if_retired("Recording a round outcome", user.email)
     app = rs.get_application_for_user(db, user, application_id, rs.ACTION_DECIDE)
     try:
         result = bridge.record_round_outcome(db, app, user, body.outcome, body.note or "")
@@ -757,6 +770,7 @@ def _ingenium_link_info(db: Session, application_id: str) -> Dict[str, Any]:
 
 @router.post("/seed-demo")
 def seed_demo(db: Session = Depends(get_db), user: User = Depends(require_role(models.HR_ADMIN))):
+    ownership.refuse_if_retired("Loading demo hiring data", user.email)
     from ..services.seed_service import seed_recruitment_demo
     return seed_recruitment_demo(db, user)
 
@@ -1149,6 +1163,7 @@ def bulk_set_stage(
 ):
     """Move multiple applications to a new stage. Returns per-item outcomes
     so the UI can show which succeeded and which failed."""
+    ownership.refuse_if_retired("Moving candidates' stages", user.email)
     results = []
     for app_id in body.application_ids:
         try:
@@ -1215,6 +1230,8 @@ def schedule_interview(
     reported back exactly as it went — created / sent / placed / queued, or
     failed with the provider's reason, or skipped. Nothing is invented: a
     Meet link exists only if Google Calendar created one."""
+    if body.mode == "human":
+        ownership.refuse_if_retired("Scheduling a panel interview", user.email)
     from ..services import interview_scheduling as sched
     from ..services.email_service import send_invite_email
 
@@ -1488,6 +1505,7 @@ def create_offer(
     user: User = Depends(get_current_user),
 ):
     """Create a formal offer for an application and optionally advance to OFFERED stage."""
+    ownership.refuse_if_retired("Creating an offer", user.email)
     app = rs.get_application_for_user(db, user, application_id, rs.ACTION_DECIDE)
     cand = db.get(Candidate, app.candidate_id)
     job = db.get(Role, app.job_id)
@@ -1554,6 +1572,7 @@ def list_offers(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    ownership.refuse_if_retired("Listing offers", user.email)
     app = rs.get_application_for_user(db, user, application_id, rs.ACTION_VIEW)
     offers = db.query(models.Offer).filter(models.Offer.application_id == app.id).order_by(models.Offer.created_at.desc()).all()
     return {
@@ -1578,6 +1597,7 @@ def update_offer(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    ownership.refuse_if_retired("Updating an offer", user.email)
     offer = db.get(models.Offer, offer_id)
     if not offer:
         raise HTTPException(status_code=404, detail="Offer not found.")
@@ -1913,6 +1933,7 @@ def get_inbox(
     user: User = Depends(get_current_user),
 ):
     """Aggregated inbox of actionable items for HR and hiring managers."""
+    ownership.refuse_if_retired("The review inbox", user.email)
     apps = db.query(Application).filter(rs.visible_applications_filter(user)).all()
     if not apps:
         return {"total_count": 0, "urgent_count": 0, "items": []}
@@ -2040,7 +2061,9 @@ WORKFLOW_TEMPLATES = [
 
 @router.get("/workflows/templates")
 def list_workflow_templates(user: User = Depends(get_current_user)):
-    return {"templates": WORKFLOW_TEMPLATES}
+    if ownership.HIRING_EDITS_IN_FINAI:
+        return {"templates": WORKFLOW_TEMPLATES}
+    return {"templates": [t for t in WORKFLOW_TEMPLATES if t["id"] not in ownership.STAGE_ONLY_WORKFLOWS]}
 
 
 @router.get("/workflows/runs")
@@ -2092,6 +2115,8 @@ def trigger_workflow_run(
     user: User = Depends(get_current_user),
 ):
     """Execute a recruitment workflow run for a job."""
+    if body.template_id in ownership.STAGE_ONLY_WORKFLOWS:
+        ownership.refuse_if_retired("The shortlisting workflow", user.email)
     tmpl = next((t for t in WORKFLOW_TEMPLATES if t["id"] == body.template_id), None)
     if not tmpl:
         raise HTTPException(status_code=404, detail=f"Workflow template '{body.template_id}' not found.")

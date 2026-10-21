@@ -27,8 +27,16 @@ from app.models import (
 )
 from app.services import hiring_service
 from app.services import recruitment_service as rs
+from app.api import hiring_ownership
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@pytest.fixture(autouse=True)
+def _hiring_edits_on(monkeypatch):
+    # Production leaves hiring edits to Ingenium (app/api/hiring_ownership.py);
+    # the panel's own code stays until it is removed, so keep testing it.
+    monkeypatch.setattr(hiring_ownership, "HIRING_EDITS_IN_FINAI", True)
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────

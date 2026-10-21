@@ -14,6 +14,14 @@ from app.database import get_db
 from app.main import app
 from app.models import Application, Candidate, CandidateActivity, Interview, Offer, Role, User, WorkflowRun, WorkflowStep, HR_ADMIN, RECRUITER
 from app.services import recruitment_service as rs
+from app.api import hiring_ownership
+
+
+@pytest.fixture(autouse=True)
+def _hiring_edits_on(monkeypatch):
+    # Production leaves hiring edits to Ingenium (app/api/hiring_ownership.py);
+    # the panel's own code stays until it is removed, so keep testing it.
+    monkeypatch.setattr(hiring_ownership, "HIRING_EDITS_IN_FINAI", True)
 
 
 @pytest.fixture()

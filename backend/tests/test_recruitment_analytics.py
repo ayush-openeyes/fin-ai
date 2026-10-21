@@ -24,11 +24,19 @@ from app.models import (
     HR_ADMIN, RECRUITER, HIRING_MANAGER, INTERVIEWER,
 )
 from app.services import recruitment_analytics as analytics
+from app.api import hiring_ownership
 
 NOW = datetime.now(timezone.utc)
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────
+
+@pytest.fixture(autouse=True)
+def _hiring_edits_on(monkeypatch):
+    # Production leaves hiring analytics to Ingenium (app/api/hiring_ownership.py);
+    # the panel's own code stays until it is removed, so keep testing it.
+    monkeypatch.setattr(hiring_ownership, "HIRING_EDITS_IN_FINAI", True)
+
 
 @pytest.fixture()
 def SessionFactory(tmp_path):

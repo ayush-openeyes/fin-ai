@@ -289,6 +289,8 @@ export default function JobWorkspacePage() {
   const { job } = loaded;
   const pipeline = job.pipeline;
   const isPipelineActive = Boolean(progress && !progress.status.done);
+  // An Ingenium job gets its candidates from Ingenium (see ownership.ts).
+  const canUpload = can("upload") && (HIRING_EDITS_IN_FINAI || !job.synced_from_ingenium);
 
   return (
     <div className="space-y-6 pb-32">
@@ -409,7 +411,7 @@ export default function JobWorkspacePage() {
             <span>AI Assignment</span>
           </Link>
 
-          {can("upload") && job.status !== "closed" && (
+          {canUpload && job.status !== "closed" && (
             <Button
               size="sm"
               onClick={() => setUploadOpen(true)}
@@ -595,10 +597,12 @@ export default function JobWorkspacePage() {
               <h3 className="mt-2 text-sm font-bold text-zinc-800">No Candidates Found</h3>
               <p className="mx-auto mt-1 max-w-sm text-xs text-zinc-500">
                 {candidatesList.length === 0
-                  ? "No resumes have been uploaded for this position. Click 'Add Candidates' to upload resumes."
+                  ? canUpload
+                    ? "No resumes have been uploaded for this position. Click 'Add Candidates' to upload resumes."
+                    : "No candidates yet. Candidates added to this job in Ingenium appear here."
                   : "No candidates match the active search or filters."}
               </p>
-              {candidatesList.length === 0 && can("upload") && (
+              {candidatesList.length === 0 && canUpload && (
                 <Button
                   size="sm"
                   onClick={() => setUploadOpen(true)}
@@ -923,7 +927,7 @@ export default function JobWorkspacePage() {
       )}
 
       {/* Upload Resumes Modal */}
-      {can("upload") && (
+      {canUpload && (
         <UploadPanel
           open={uploadOpen}
           onOpenChange={setUploadOpen}
