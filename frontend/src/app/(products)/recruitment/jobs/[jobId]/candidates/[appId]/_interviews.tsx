@@ -13,6 +13,7 @@ import {
   type ScheduleStep,
 } from "@/lib/recruitmentApi";
 import { cn } from "@/lib/utils";
+import { HIRING_EDITS_IN_FINAI } from "@/app/(products)/recruitment/_components/ownership";
 import AudioIntegrity from "@/app/(products)/screening-agent/_components/AudioIntegrity";
 import BehavioralAnalysis from "@/app/(products)/screening-agent/_components/BehavioralAnalysis";
 import { EmptyNote, InfoRow, Panel, StatusDot, Tag, btnPrimary, btnSecondary, inputCls, labelCls, type Tone } from "./_ui";
@@ -37,6 +38,10 @@ const MODES: { id: InterviewMode; label: string; icon: React.ComponentType<{ cla
     hint: "A live interview with your team. A Google Meet link is created with the calendar event.",
   },
 ];
+
+// Panel interviews are scheduled in Ingenium (see ownership.ts); existing ones,
+// including those mirrored from Ingenium, still show read-only below.
+const SCHEDULABLE_MODES = MODES.filter((m) => HIRING_EDITS_IN_FINAI || m.id !== "human");
 
 export const MODE_LABEL: Record<string, string> = {
   ai_screening: "AI avatar interview",
@@ -171,7 +176,7 @@ function ScheduleForm({
 
   const noPhone = mode === "telephonic" && !candidate.phone;
   const noEmail = mode === "ai_screening" && sendEmail && !candidate.email;
-  const active = MODES.find((m) => m.id === mode)!;
+  const active = SCHEDULABLE_MODES.find((m) => m.id === mode)!;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,7 +206,7 @@ function ScheduleForm({
       <fieldset>
         <legend className={labelCls}>Interview type</legend>
         <div className="grid gap-2 sm:grid-cols-3" role="radiogroup">
-          {MODES.map((m) => {
+          {SCHEDULABLE_MODES.map((m) => {
             const Icon = m.icon;
             const selected = m.id === mode;
             return (
@@ -569,7 +574,11 @@ export function InterviewsTab({ data, onReload }: { data: Application360; onRelo
     <div className="space-y-4">
       <Panel
         title="Interviews"
-        description="Schedule an AI avatar, telephonic or panel interview. Reports appear here once an interview is complete."
+        description={
+          HIRING_EDITS_IN_FINAI
+            ? "Schedule an AI avatar, telephonic or panel interview. Reports appear here once an interview is complete."
+            : "Schedule an AI avatar or telephonic interview. Panel interviews are scheduled in Ingenium and show here too."
+        }
         action={
           !showForm && (
             <Button variant="outline" onClick={() => { setShowForm(true); setLastResult(null); }} className={btnSecondary}>

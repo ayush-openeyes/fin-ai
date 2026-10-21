@@ -11,6 +11,7 @@ import { ErrorBanner } from "@/components/ui/error-banner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToastProvider, useToast } from "@/components/ui/toast";
 import { errorMessage, getMe, seedDemoPipeline, type Me, type UserRole } from "@/lib/recruitmentApi";
+import { HIRING_EDITS_IN_FINAI } from "./ownership";
 import { useAuth } from "@/contexts/AuthContext";
 import { ProductMenu } from "@/components/layout/ProductMenu";
 import { TryFreeBanner } from "@/components/TryFreeBanner";
@@ -141,9 +142,13 @@ function ShellContent({ children }: { children: React.ReactNode }) {
       icon: Briefcase,
       active: pathname === "/recruitment" || Boolean(pathname?.startsWith("/recruitment/jobs")),
     },
-    { href: "/recruitment/inbox", label: "Review Inbox", icon: Inbox, active: pathname === "/recruitment/inbox" },
+    // Review Inbox and Analytics are hiring decisions and reports, which
+    // Ingenium owns (see ./ownership.ts).
+    ...(HIRING_EDITS_IN_FINAI
+      ? [{ href: "/recruitment/inbox", label: "Review Inbox", icon: Inbox, active: pathname === "/recruitment/inbox" }]
+      : []),
     { href: "/recruitment/workflows", label: "Workflows", icon: Workflow, active: pathname === "/recruitment/workflows" },
-    ...(value?.can("view_analytics")
+    ...(HIRING_EDITS_IN_FINAI && value?.can("view_analytics")
       ? [{ href: "/recruitment/analytics", label: "Analytics", icon: BarChart3, active: pathname === "/recruitment/analytics" }]
       : []),
   ];
@@ -163,7 +168,7 @@ function ShellContent({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {value?.me.role === "hr_admin" && (
+            {HIRING_EDITS_IN_FINAI && value?.me.role === "hr_admin" && (
               <Button
                 variant="ghost"
                 size="sm"

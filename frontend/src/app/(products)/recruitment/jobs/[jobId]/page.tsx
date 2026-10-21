@@ -25,6 +25,7 @@ import { UploadPanel } from "../../_components/UploadPanel";
 import { JobFormDialog } from "../../_components/JobFormDialog";
 import { useBatchProgress } from "../../_components/useBatchProgress";
 import { useRecruitment } from "../../_components/RecruitmentShell";
+import { HIRING_EDITS_IN_FINAI } from "../../_components/ownership";
 import { STAGE_LABEL } from "../../_components/stages";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
@@ -224,7 +225,7 @@ export default function JobWorkspacePage() {
   };
 
   const handleDropOnStage = async (targetStage: Stage) => {
-    if (!draggedApp) return;
+    if (!HIRING_EDITS_IN_FINAI || !draggedApp) return;
     const appId = draggedApp.id;
     const candidateName = draggedApp.candidate.name || "Candidate";
 
@@ -365,25 +366,29 @@ export default function JobWorkspacePage() {
             </button>
           </div>
 
-          <button
-            onClick={() => handleStatusToggle(job.status === "open" ? "closed" : "open")}
-            className="h-8.5 px-3 rounded-xl border border-zinc-200 bg-white text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition-colors shadow-2xs"
-          >
-            {job.status === "open" ? "Close Role" : "Reopen Role"}
-          </button>
-          <button
-            onClick={() => setEditDialogOpen(true)}
-            className="h-8.5 px-3 rounded-xl border border-zinc-200 bg-white text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition-colors shadow-2xs"
-          >
-            Edit
-          </button>
-          <button
-            onClick={() => setDeleteConfirmOpen(true)}
-            className="h-8.5 w-8.5 flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-400 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 transition-colors shadow-2xs"
-            title="Delete position"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+          {HIRING_EDITS_IN_FINAI && (
+            <>
+              <button
+                onClick={() => handleStatusToggle(job.status === "open" ? "closed" : "open")}
+                className="h-8.5 px-3 rounded-xl border border-zinc-200 bg-white text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition-colors shadow-2xs"
+              >
+                {job.status === "open" ? "Close Role" : "Reopen Role"}
+              </button>
+              <button
+                onClick={() => setEditDialogOpen(true)}
+                className="h-8.5 px-3 rounded-xl border border-zinc-200 bg-white text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition-colors shadow-2xs"
+              >
+                Edit
+              </button>
+              <button
+                onClick={() => setDeleteConfirmOpen(true)}
+                className="h-8.5 w-8.5 flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-400 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 transition-colors shadow-2xs"
+                title="Delete position"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
 
           <Button
             variant="outline"
@@ -613,13 +618,15 @@ export default function JobWorkspacePage() {
                       <span className="sr-only">Drag</span>
                     </th>
                     <th className="w-10 px-3 py-3">
-                      <button
-                        type="button"
-                        onClick={toggleSelectAll}
-                        className="flex items-center text-zinc-400 hover:text-zinc-800 focus:outline-none"
-                      >
-                        {allSelected ? <CheckSquare className="h-4 w-4 text-zinc-900" /> : <Square className="h-4 w-4" />}
-                      </button>
+                      {HIRING_EDITS_IN_FINAI && (
+                        <button
+                          type="button"
+                          onClick={toggleSelectAll}
+                          className="flex items-center text-zinc-400 hover:text-zinc-800 focus:outline-none"
+                        >
+                          {allSelected ? <CheckSquare className="h-4 w-4 text-zinc-900" /> : <Square className="h-4 w-4" />}
+                        </button>
+                      )}
                     </th>
                     <th className="px-4 py-3">Candidate</th>
                     <th className="px-4 py-3">Experience</th>
@@ -647,7 +654,7 @@ export default function JobWorkspacePage() {
                     return (
                       <tr
                         key={app.id}
-                        draggable={true}
+                        draggable={HIRING_EDITS_IN_FINAI}
                         onDragStart={() => setDraggedApp(app)}
                         onDragEnd={() => setDraggedApp(null)}
                         onClick={() => router.push(`/recruitment/jobs/${jobId}/candidates/${app.id}`)}
@@ -658,18 +665,20 @@ export default function JobWorkspacePage() {
                       >
                         {/* Drag Handle */}
                         <td className="w-8 px-3 py-3.5 text-center text-zinc-300 group-hover:text-zinc-600 cursor-grab">
-                          <GripVertical className="h-3.5 w-3.5 mx-auto" />
+                          {HIRING_EDITS_IN_FINAI && <GripVertical className="h-3.5 w-3.5 mx-auto" />}
                         </td>
 
                         {/* Checkbox */}
                         <td className="w-10 px-3 py-3.5">
-                          <button
-                            type="button"
-                            onClick={(e) => toggleSelect(app.id, e)}
-                            className="flex items-center text-zinc-400 hover:text-zinc-800"
-                          >
-                            {isSelected ? <CheckSquare className="h-4 w-4 text-zinc-900" /> : <Square className="h-4 w-4" />}
-                          </button>
+                          {HIRING_EDITS_IN_FINAI && (
+                            <button
+                              type="button"
+                              onClick={(e) => toggleSelect(app.id, e)}
+                              className="flex items-center text-zinc-400 hover:text-zinc-800"
+                            >
+                              {isSelected ? <CheckSquare className="h-4 w-4 text-zinc-900" /> : <Square className="h-4 w-4" />}
+                            </button>
+                          )}
                         </td>
 
                         {/* Candidate Name & Role */}
@@ -787,12 +796,13 @@ export default function JobWorkspacePage() {
                     return (
                       <div
                         key={app.id}
-                        draggable={true}
+                        draggable={HIRING_EDITS_IN_FINAI}
                         onDragStart={() => setDraggedApp(app)}
                         onDragEnd={() => setDraggedApp(null)}
                         onClick={() => router.push(`/recruitment/jobs/${jobId}/candidates/${app.id}`)}
                         className={cn(
-                          "rounded-lg border bg-white p-3 shadow-2xs cursor-grab active:cursor-grabbing transition-all hover:border-zinc-400",
+                          "rounded-lg border bg-white p-3 shadow-2xs transition-all hover:border-zinc-400",
+                          HIRING_EDITS_IN_FINAI ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
                           isBeingDragged ? "opacity-30 border-dashed border-zinc-500" : "border-zinc-200/80"
                         )}
                       >
@@ -805,7 +815,7 @@ export default function JobWorkspacePage() {
                               {name}
                             </p>
                           </div>
-                          <GripVertical className="h-3 w-3 text-zinc-300 shrink-0" />
+                          {HIRING_EDITS_IN_FINAI && <GripVertical className="h-3 w-3 text-zinc-300 shrink-0" />}
                         </div>
 
                         <p className="text-[11px] text-zinc-500 truncate mt-1 font-medium">
@@ -842,7 +852,7 @@ export default function JobWorkspacePage() {
       )}
 
       {/* Floating Bulk Action Dock */}
-      {selectedIds.size > 0 && (
+      {HIRING_EDITS_IN_FINAI && selectedIds.size > 0 && (
         <div className="fixed bottom-6 inset-x-0 z-40 mx-auto max-w-md px-4">
           <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-white shadow-xl">
             <div className="flex items-center gap-2.5">

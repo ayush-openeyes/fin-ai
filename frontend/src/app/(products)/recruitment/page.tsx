@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { errorMessage, listJobs, updateJob, deleteJob, type Job } from "@/lib/recruitmentApi";
 import { JobFormDialog } from "./_components/JobFormDialog";
+import { HIRING_EDITS_IN_FINAI } from "./_components/ownership";
 import { useRecruitment } from "./_components/RecruitmentShell";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
@@ -159,8 +160,8 @@ export default function PositionsPage() {
   const [pendingDelete, setPendingDelete] = useState<Job | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const canEdit = can("edit_job");
-  const canCreate = can("create_job");
+  const canEdit = HIRING_EDITS_IN_FINAI && can("edit_job");
+  const canCreate = HIRING_EDITS_IN_FINAI && can("create_job");
 
   useEffect(() => {
     let cancelled = false;
@@ -419,7 +420,11 @@ export default function PositionsPage() {
             <EmptyState
               icon={Briefcase}
               title="No positions yet"
-              description="Create a position, then upload resumes to it — each one is parsed, scored against the job description, and added to the pipeline."
+              description={
+                HIRING_EDITS_IN_FINAI
+                  ? "Create a position, then upload resumes to it — each one is parsed, scored against the job description, and added to the pipeline."
+                  : "Positions are created in Ingenium and appear here once synced, with each candidate's AI results."
+              }
               action={
                 canCreate ? (
                   <Button onClick={openCreate} className="h-9 rounded-md bg-blue-600 px-3.5 text-[13px] font-medium text-white hover:bg-blue-700">

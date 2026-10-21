@@ -18,6 +18,7 @@ import {
 } from "@/lib/recruitmentApi";
 import { NEXT_STAGES, STAGE_LABEL, STAGE_TONE } from "@/app/(products)/recruitment/_components/stages";
 import { useRecruitment } from "@/app/(products)/recruitment/_components/RecruitmentShell";
+import { HIRING_EDITS_IN_FINAI } from "@/app/(products)/recruitment/_components/ownership";
 import { cn } from "@/lib/utils";
 import {
   ContactCard, EducationCard, EmploymentHistoryCard, ExtractFromResumeButton, VerificationStatusCard,
@@ -741,7 +742,7 @@ export default function CandidateDetailPage() {
                 <FileText className="mr-1.5 h-4 w-4 text-zinc-400" /> Resume
               </Button>
             )}
-            {can("decide") && <StageActions current={application.stage} onMove={moveStage} busy={stageBusy} />}
+            {HIRING_EDITS_IN_FINAI && can("decide") && <StageActions current={application.stage} onMove={moveStage} busy={stageBusy} />}
           </div>
         </div>
 
@@ -766,7 +767,7 @@ export default function CandidateDetailPage() {
         </div>
       </section>
 
-      {data.ingenium?.linked && can("decide") && (
+      {HIRING_EDITS_IN_FINAI && data.ingenium?.linked && can("decide") && (
         <RoundOutcomeBar applicationId={application.id} stage={application.stage} onDone={reload} />
       )}
 
@@ -776,7 +777,7 @@ export default function CandidateDetailPage() {
         aria-label="Candidate sections"
         className="flex items-center gap-6 overflow-x-auto border-b border-zinc-200 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {TABS.map((t) => {
+        {TABS.filter((t) => HIRING_EDITS_IN_FINAI || t.id !== "offers").map((t) => {
           const active = activeTab === t.id;
           const count = counts[t.id];
           return (
@@ -816,7 +817,7 @@ export default function CandidateDetailPage() {
         {activeTab === "whatsapp" && <WhatsAppTab data={data} onReload={reload} />}
         {activeTab === "voice" && <VoiceScreeningTab data={data} onReload={reload} />}
         {activeTab === "interviews" && <InterviewsTab data={data} onReload={reload} />}
-        {activeTab === "offers" && <OffersTab data={data} onReload={reload} />}
+        {HIRING_EDITS_IN_FINAI && activeTab === "offers" && <OffersTab data={data} onReload={reload} />}
         {activeTab === "activity" && <ActivityTab data={data} />}
       </div>
     </div>
