@@ -1129,7 +1129,7 @@ def send_screening_invite(
 
     from ..config import settings
     from ..services.email_service import send_invite_email
-    interview_link = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/screening-agent/session/{session_id}"
+    interview_link = f"{settings.candidate_base_url}/screening-agent/session/{session_id}"
     sent = send_invite_email(cand.email, job.title, interview_link)
 
     rs.record_activity(
@@ -1194,7 +1194,7 @@ def _serialize_interview(iv: models.Interview, contact_visible: bool = True) -> 
     link = None
     if iv.mode == "ai_screening" and iv.screening_session_id:
         from ..services.interview_scheduling import interview_link
-        link = interview_link(settings.FRONTEND_BASE_URL, iv.screening_session_id)
+        link = interview_link(settings.candidate_base_url, iv.screening_session_id)
     return {
         "id": iv.id,
         "application_id": iv.application_id,
@@ -1276,7 +1276,7 @@ def schedule_interview(
         db.flush()
         iv.screening_session_id = session.id
         app.screening_session_id = session.id
-        link = sched.interview_link(settings.FRONTEND_BASE_URL, session.id)
+        link = sched.interview_link(settings.candidate_base_url, session.id)
 
     db.add(iv)
     db.commit()

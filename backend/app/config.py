@@ -135,6 +135,15 @@ class Settings(BaseSettings):
     # invite links — distinct from PUBLIC_BASE_URL, which is this backend's own
     # public URL for the Sarvam outbound-call webhook.
     FRONTEND_BASE_URL: str = "http://localhost:3000"
+    # Where candidates open their interview link. Camera, microphone and
+    # screen sharing only work on HTTPS (or localhost), so this can point at
+    # an HTTPS host while HR keeps using FRONTEND_BASE_URL. Empty = same as
+    # FRONTEND_BASE_URL.
+    INTERVIEW_BASE_URL: str = ""
+
+    @property
+    def candidate_base_url(self) -> str:
+        return (self.INTERVIEW_BASE_URL or self.FRONTEND_BASE_URL).rstrip("/")
 
     # Recruitment RBAC bootstrap: comma-separated emails that are promoted to
     # role "hr_admin" when they sign in. Without some seed like this nobody

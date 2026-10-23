@@ -108,7 +108,7 @@ def invite_candidate(payload: InviteRequest, db: Session = Depends(get_db), user
     db.add(session)
     db.commit()
 
-    interview_link = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/screening-agent/session/{session_id}"
+    interview_link = f"{settings.candidate_base_url}/screening-agent/session/{session_id}"
     sent = send_invite_email(str(payload.email), payload.role_title.strip(), interview_link)
 
     if not sent:
