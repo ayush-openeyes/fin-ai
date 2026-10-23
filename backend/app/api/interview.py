@@ -105,6 +105,7 @@ def _serialize_interview_report(result: models.ScreeningResult) -> dict:
         "question_count": details.get("question_count"),
         "proctor_flags_count": details.get("proctor_flags_count"),
         "integrity_score": details.get("integrity_score"),
+        "screen_integrity": details.get("screen_integrity"),
         "report_id": result.id,
         "created_at": result.created_at.isoformat() if result.created_at else None,
     }
@@ -203,7 +204,15 @@ async def interview_evaluate(
         evaluation["integrity_score"] = payload.integrity_score
 
         audio_integrity = None
+        screen_integrity = None
         if payload.session_id:
+            # Server-recorded screen checks (never client-reported counts).
+            from ..services import screen_monitor
+
+            screen = screen_monitor.summarize(db, payload.session_id)
+            if screen["status"] != "not_enabled":
+                screen_integrity = {k: screen[k] for k in ("status", "checks", "flagged", "unchecked", "categories", "flagged_turns")}
+                evaluation["screen_integrity"] = screen_integrity
             session = db.query(models.ScreeningSession).filter(models.ScreeningSession.id == payload.session_id).first()
 
             # Close the speaker-monitor stream first so its final events
@@ -273,6 +282,7 @@ async def interview_evaluate(
                     "transcript_verified": transcript_verified,
                     "started_at": session.started_at.isoformat() if session and session.started_at else None,
                     "audio_integrity": audio_integrity,
+                    "screen_integrity": screen_integrity,
                 },
             )
             db.add(result)
@@ -650,6 +660,36 @@ def get_audio_events(session_id: str, db: Session = Depends(get_db), user: model
     if not session:
         raise HTTPException(status_code=404, detail="Interview session not found.")
     return speaker_monitor.summarize(db, session_id, session_completed=session.status == "completed")
+
+
+@router.get("/interview/{session_id}/screen-checks")
+def get_screen_checks(session_id: str, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """HR-only: the AI screen checks for one interview — how many were taken,
+    which were flagged as possible cheating and why. Status "not_enabled"
+    when the candidate didn't share their screen."""
+    from ..services import recruitment_service as rs
+    from ..services import screen_monitor
+
+    rs.require_permission(user, rs.ACTION_VIEW)
+    if not db.get(models.ScreeningSession, session_id):
+        raise HTTPException(status_code=404, detail="Interview session not found.")
+    return screen_monitor.summarize(db, session_id)
+
+
+@router.get("/interview/{session_id}/screen-checks/{check_id}/frame")
+def get_screen_check_frame(
+    session_id: str, check_id: str, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)
+):
+    """HR-only: the screenshot kept as evidence for a flagged check."""
+    from fastapi.responses import FileResponse
+
+    from ..services import recruitment_service as rs
+
+    rs.require_permission(user, rs.ACTION_VIEW)
+    check = db.get(models.ScreenCheck, check_id)
+    if not check or check.session_id != session_id or not check.frame_path or not os.path.exists(check.frame_path):
+        raise HTTPException(status_code=404, detail="No screenshot for this check.")
+    return FileResponse(check.frame_path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
 # ── OCEAN-AI behavioral analysis ─────────────────────────────────────────

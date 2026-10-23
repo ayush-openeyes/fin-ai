@@ -285,3 +285,43 @@ def record_proctor_telemetry(payload: ProctorTelemetryPayload, db: Session = Dep
         "reading_flagged": payload.is_reading,
     }
 
+
+@router.post("/screen-check")
+async def screen_check(
+    session_id: str = Form(...),
+    frame: UploadFile = File(...),
+    turn_index: Optional[int] = Form(None),
+    signals: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    """One screenshot from a candidate who is sharing their screen (the
+    interview room sends one every ~10 s). Checked by AI for signs of
+    cheating; see services/screen_monitor.py. Candidate-facing, like
+    /proctor/telemetry: the long random session_id is the access control.
+    The reply tells the room whether this frame was flagged — never the
+    model's full reasoning, which is for HR."""
+    import json as _json
+
+    from ..services import screen_monitor
+
+    session = db.query(models.ScreeningSession).filter(models.ScreeningSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Interview session not found.")
+    try:
+        parsed = _json.loads(signals) if signals else {}
+        client_signals = parsed if isinstance(parsed, dict) else {}
+    except ValueError:
+        client_signals = {}
+    data = await frame.read(screen_monitor.MAX_FRAME_BYTES + 1)
+    try:
+        check = await run_in_threadpool(
+            screen_monitor.record_check, db, session, data, turn_index=turn_index, signals=client_signals
+        )
+    except screen_monitor.CheckRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    return {
+        "status": check.status,
+        "flagged": check.status == screen_monitor.STATUS_FLAGGED,
+        "label": screen_monitor.CATEGORIES.get(check.category or "", None) if check.status == screen_monitor.STATUS_FLAGGED else None,
+        "next_in_seconds": screen_monitor.CAPTURE_INTERVAL_SECONDS,
+    }

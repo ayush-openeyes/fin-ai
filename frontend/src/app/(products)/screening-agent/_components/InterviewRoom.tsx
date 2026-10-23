@@ -8,6 +8,7 @@ import {
   Send, LogOut, ScreenShare, Download, CheckCircle2, Brain, PhoneOff, Sparkles, RotateCcw,
 } from "lucide-react";
 import { useProctoring, type FaceBox, type ProctoringState } from "@/hooks/useProctoring";
+import { useScreenCheck, type ScreenCheckState } from "@/hooks/useScreenCheck";
 import { StreamingSpeechPlayer, base64ToArrayBuffer, type SpeechOutcome } from "@/lib/streamingSpeechPlayer";
 import type {
   EvaluationResult, InterviewPhase, ResumeProfileOut, ScreeningStartResponse, TranscriptTurn,
@@ -218,6 +219,29 @@ export default function InterviewRoom({
   const screenRecorderRef = useRef<MediaRecorder | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const screenChunksRef = useRef<Blob[]>([]);
+
+  // AI screen check: while the screen is shared, a frame every 10 s is
+  // checked server-side for signs of cheating (hooks/useScreenCheck.ts).
+  const transcriptRef = useRef<TranscriptTurn[]>([]);
+  useEffect(() => {
+    transcriptRef.current = transcript;
+  }, [transcript]);
+  const proctorFlagsRef = useRef(proctoring.flags);
+  useEffect(() => {
+    proctorFlagsRef.current = proctoring.flags;
+  }, [proctoring.flags]);
+  const lastSentFlagAtRef = useRef(0);
+  const getScreenStream = useCallback(() => screenStreamRef.current, []);
+  // The answer in progress: one per candidate turn already given.
+  const getTurnIndex = useCallback(() => transcriptRef.current.filter((t) => t.role === "candidate").length, []);
+  const takeRecentEvents = useCallback(() => {
+    const fresh = proctorFlagsRef.current.filter((f) => f.timestamp > lastSentFlagAtRef.current);
+    if (fresh.length) lastSentFlagAtRef.current = Math.max(...fresh.map((f) => f.timestamp));
+    return Array.from(new Set(fresh.map((f) => f.type)));
+  }, []);
+  const screenCheck = useScreenCheck({ sessionId, getStream: getScreenStream, getTurnIndex, takeRecentEvents });
+  const { start: startScreenCheck, stop: stopScreenCheck } = screenCheck;
+  const screenAlertVisible = screenCheck.state.alertActive;
 
   // Opt-in behavioral-analysis recording — camera + mic, continuous for the
   // whole interview, uploaded to the backend on completion so OCEAN-AI can
@@ -759,12 +783,13 @@ export default function InterviewRoom({
   }, []);
 
   const stopScreenRecording = useCallback(() => {
+    stopScreenCheck();
     if (screenRecorderRef.current && screenRecorderRef.current.state !== "inactive") {
       screenRecorderRef.current.stop();
     }
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
     screenStreamRef.current = null;
-  }, []);
+  }, [stopScreenCheck]);
 
   const saveScreenRecording = useCallback(() => {
     if (!screenRecordingBlob) return;
@@ -947,7 +972,11 @@ export default function InterviewRoom({
     speakerConsentRef.current = monitorVoice;
     setVoiceCheck(monitorVoice ? { ...INITIAL_VOICE_CHECK, status: "starting" } : INITIAL_VOICE_CHECK);
     await startProctoring();
-    if (screenRecordingEnabled) await startScreenRecording();
+    if (screenRecordingEnabled) {
+      await startScreenRecording();
+      // Only runs for a real invite session with an active share; never blocks.
+      void startScreenCheck();
+    }
     if (behavioralRecordingConsent && sessionId) await startBehavioralRecording();
     if (monitorVoice) await startSpeakerCapture();
     try {
@@ -985,8 +1014,8 @@ export default function InterviewRoom({
     }
   }, [
     resumeFile, roleTitle, jdText, sessionId, startProctoring, addTurn, speak, getPlayer,
-    screenRecordingEnabled, startScreenRecording, behavioralRecordingConsent, startBehavioralRecording,
-    speakerMonitorConsent, startSpeakerCapture,
+    screenRecordingEnabled, startScreenRecording, startScreenCheck, behavioralRecordingConsent,
+    startBehavioralRecording, speakerMonitorConsent, startSpeakerCapture,
   ]);
 
   /** Hands-free turn: opens the mic the instant we're "listening" and lets
@@ -1355,7 +1384,8 @@ export default function InterviewRoom({
               className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-600 focus:ring-blue-400"
             />
             <ScreenShare className="w-3.5 h-3.5 text-zinc-400" />
-            Record my screen during the interview (optional — saved to your device only, never uploaded)
+            Share my screen during the interview (optional — the recording stays on your device; for an invited
+            interview, a snapshot every 10 seconds is checked by AI for integrity, e.g. AI tools or copied answers)
           </label>
           {screenRecordingError && <span className="text-[11px] text-amber-600">{screenRecordingError}</span>}
           {screenRecordingBlob && (
@@ -1664,6 +1694,11 @@ export default function InterviewRoom({
                   </span>
                 )}
               </div>
+              {screenAlertVisible && !proctoring.activeAlert && (
+                <div className="absolute inset-x-0 top-1/2 mx-auto flex w-fit -translate-y-1/2 items-center gap-1.5 rounded-lg bg-amber-600/95 px-4 py-2 text-center text-sm font-semibold shadow-lg">
+                  <AlertTriangle className="h-4 w-4 shrink-0" /> Screen check: possible integrity issue noted
+                </div>
+              )}
               {isLive && proctoring.activeAlert && (
                 <div className="absolute inset-x-0 top-1/2 mx-auto flex w-fit -translate-y-1/2 animate-pulse items-center gap-1.5 rounded-lg bg-red-600/95 px-4 py-2 text-center text-sm font-semibold shadow-lg">
                   <AlertTriangle className="h-4 w-4 shrink-0" /> {proctoring.activeAlert}
@@ -1750,7 +1785,7 @@ export default function InterviewRoom({
               <div ref={transcriptEndRef} />
             </div>
           </div>
-          <BrewShieldPanel state={proctoring} voiceCheck={voiceCheck} />
+          <BrewShieldPanel state={proctoring} voiceCheck={voiceCheck} screenCheck={screenCheck.state} />
         </aside>
       </div>
 
@@ -1956,7 +1991,21 @@ function voiceCheckLabel(v: VoiceCheckState): string {
   return "Establishing voice reference…";
 }
 
-function BrewShieldPanel({ state, voiceCheck }: { state: ProctoringState; voiceCheck: VoiceCheckState }) {
+function screenCheckLabel(s: ScreenCheckState): string {
+  if (s.status === "error") return "Unavailable";
+  if (s.status !== "active" && s.checks === 0) return "Stopped";
+  return `${s.checks} checked · ${s.flagged} flagged`;
+}
+
+function BrewShieldPanel({
+  state,
+  voiceCheck,
+  screenCheck,
+}: {
+  state: ProctoringState;
+  voiceCheck: VoiceCheckState;
+  screenCheck: ScreenCheckState;
+}) {
   const isLive = state.status === "live";
   return (
     <div className="rounded-xl border border-white/10 bg-white/5 p-3 overflow-y-auto flex flex-col gap-2">
@@ -1981,7 +2030,17 @@ function BrewShieldPanel({ state, voiceCheck }: { state: ProctoringState; voiceC
         <Row label="Clipboard Guard" value={state.pasteCount > 0 ? `${state.pasteCount} Pastes Blocked` : "Active Guard"} />
         <Row label="Display Guard" value={state.isMultiScreen ? "Multi-Display Detected" : "Single Screen"} />
         {voiceCheck.status !== "off" && <Row label="Voice check" value={voiceCheckLabel(voiceCheck)} />}
+        {screenCheck.status !== "off" && <Row label="AI screen check" value={screenCheckLabel(screenCheck)} />}
       </dl>
+      {screenCheck.lastFlagLabel && (
+        <p className="flex items-start gap-1.5 text-[11px] text-amber-300">
+          <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />
+          Screen: {screenCheck.lastFlagLabel}
+          {screenCheck.lastFlagAt ? (
+            <span className="ml-1 text-zinc-500">{new Date(screenCheck.lastFlagAt).toLocaleTimeString()}</span>
+          ) : null}
+        </p>
+      )}
       {voiceCheck.timeline.length > 0 && (
         <ul className="space-y-1 border-t border-white/10 pt-2">
           {voiceCheck.timeline.slice(0, 4).map((e) => (

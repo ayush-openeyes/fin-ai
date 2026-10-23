@@ -329,6 +329,32 @@ class InterviewAudioEvent(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class ScreenCheck(Base):
+    """One AI check of a screenshot taken while the candidate shared their
+    screen (every ~10 s, services/screen_monitor.py). Records what the model
+    saw — possible cheating such as an AI assistant, a search for the answer
+    or pasted text — as evidence for HR to review, never a verdict. The frame
+    itself is kept only when the check was flagged."""
+
+    __tablename__ = "screen_checks"
+    __table_args__ = (Index("ix_screen_checks_session_time", "session_id", "captured_at"),)
+
+    id = Column(String, primary_key=True, index=True)
+    session_id = Column(String, ForeignKey("screening_sessions.id"), nullable=False, index=True)
+    captured_at = Column(DateTime(timezone=True), server_default=func.now())
+    turn_index = Column(Integer, nullable=True)  # the answer (0-based) in progress when captured
+    # flagged | clear | unchanged (same screen as the previous check) | unchecked (no model available)
+    status = Column(String, nullable=False, index=True)
+    category = Column(String, nullable=True)     # screen_monitor.CATEGORIES key
+    confidence = Column(Float, nullable=True)
+    reason = Column(Text, nullable=True)
+    analyzer = Column(String, nullable=True)     # gemini:<model> | groq:<model> | ocr
+    frame_hash = Column(String, nullable=True)   # perceptual hash, to skip identical screens
+    frame_path = Column(String, nullable=True)   # only for flagged checks
+    client_signals = Column(JSON, nullable=True)  # browser events in the same window (paste, tab switch)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class CandidateScoreCard(Base):
     """Enterprise Orchestration Layer's per-candidate scorecard — one row per
     candidate scheduled for interviews, backing the compact scores table on

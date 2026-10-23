@@ -30,7 +30,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...config import settings
-from ...models import Application, CandidateActivity, FraudScan, ResumeUpload, ScreeningResult, ScreeningSession
+from ...models import (
+    Application,
+    CandidateActivity,
+    FraudScan,
+    ResumeUpload,
+    ScreenCheck,
+    ScreeningResult,
+    ScreeningSession,
+)
+from ...services import screen_monitor
 from ...services import recruitment_service as rs
 from . import contract
 from .models import (
@@ -90,6 +99,9 @@ def snapshot(db: Session, app: Application) -> Dict[str, Any]:
                 "status": session.status,
                 "verdict": latest.verdict if latest else None,
                 "score": latest.jd_match_score if latest else None,
+                # AI screen checks while the candidate shared their screen;
+                # None when no screen was shared.
+                "screen_integrity": screen_monitor.brief(db, session.id),
             }
     return {
         "stage": app.stage,
@@ -271,6 +283,45 @@ def detect_screening_completions(db: Session) -> int:
     return queued
 
 
+def detect_integrity_flags(db: Session) -> int:
+    """One event per linked interview, the first time an AI screen check
+    flags possible cheating, so Ingenium hears about it while the interview
+    is still running (the completion event later carries the final counts)."""
+    queued = 0
+    rows = (
+        db.query(Application, IngeniumLink, ScreeningSession)
+        .join(IngeniumLink, and_(
+            IngeniumLink.entity_type == LINK_APPLICATION, IngeniumLink.local_id == Application.id,
+        ))
+        .join(ScreeningSession, ScreeningSession.id == Application.screening_session_id)
+        .filter(
+            db.query(ScreenCheck.id)
+            .filter(ScreenCheck.session_id == ScreeningSession.id, ScreenCheck.status == screen_monitor.STATUS_FLAGGED)
+            .exists()
+        )
+        .all()
+    )
+    for app, link, session in rows:
+        event_id = f"finai:screen_flagged:{session.id}"
+        first = (
+            db.query(ScreenCheck)
+            .filter(ScreenCheck.session_id == session.id, ScreenCheck.status == screen_monitor.STATUS_FLAGGED)
+            .order_by(ScreenCheck.captured_at.asc())
+            .first()
+        )
+        label = screen_monitor.CATEGORIES.get(first.category or "other", "Possible cheating") if first else "Possible cheating"
+        summary = f"AI screen check flagged possible cheating: {label}"
+        if first and first.reason:
+            summary += f" — {first.reason}"
+        if enqueue(db, link.external_org_id, event_id, "candidate.integrity_flagged", _data(
+            db, link.external_id, app,
+            {"event_type": "candidate.integrity_flagged", "summary": summary[:500], "actor_type": rs.ACTOR_AI},
+        )):
+            queued += 1
+    db.commit()
+    return queued
+
+
 # ── Delivery ─────────────────────────────────────────────────────────────
 
 def _due(now: datetime):
@@ -364,7 +415,7 @@ def dispatch_once(session_factory, http: requests.Session) -> int:
 # ── Loop ─────────────────────────────────────────────────────────────────
 
 def tick(session_factory, http: requests.Session) -> None:
-    for step in (resolve_uploads, forward_activity, detect_screening_completions):
+    for step in (resolve_uploads, forward_activity, detect_screening_completions, detect_integrity_flags):
         db = session_factory()
         try:
             step(db)
