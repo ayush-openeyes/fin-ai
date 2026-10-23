@@ -480,6 +480,10 @@ def run_query(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
         raise Rejected(404, "This Ingenium organization is not enabled here")
     if payload.get("query") == "upcoming_interviews":
         return upcoming_interviews(db, org_id)
+    if payload.get("query") == "jd_questions":
+        from .jd_questions import generate
+
+        return generate(payload.get("jd") or {})
     raise Rejected(422, f"Unknown query {payload.get('query')!r}")
 
 

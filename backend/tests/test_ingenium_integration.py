@@ -939,3 +939,49 @@ def test_candidate_page_says_whether_it_is_synced(bridge_on, db_factory):
     assert recruitment._ingenium_link_info(db, app.id) == {"linked": True, "application_id": 21}
     assert recruitment._ingenium_link_info(db, "nope") == {"linked": False, "application_id": None}
     db.close()
+
+
+# ── Questions for HR from a job description (Ingenium job request form) ───
+
+def _ask_jd(client, jd, org=ORG):
+    body = json.dumps({"query": "jd_questions", "organization_id": org, "jd": jd}).encode()
+    headers = contract.signed_headers(SECRET, contract.TO_FINAI, body, "q-jd")
+    return client.post("/api/v1/integrations/ingenium/query", content=body, headers=headers)
+
+
+def test_jd_questions_come_from_the_model(client, bridge_on, monkeypatch):
+    from app.services import llm_service
+
+    seen = {}
+
+    def fake(prompt, system_instruction=None, **kw):
+        seen["prompt"], seen["system"] = prompt, system_instruction
+        return {"questions": ["What CTC range is approved?", "Is Kafka a must-have?",
+                              "Can the team accept a 60-day notice?", "Is Kafka a must-have?"]}
+
+    monkeypatch.setattr(llm_service, "generate_json", fake)
+    r = _ask_jd(client, {"job_title": "Data Engineer", "required_skills": "Kafka, Spark",
+                         "location": "Vadodara", "total_experience_years": 5})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"source": "ai", "questions": [
+        "What CTC range is approved?", "Is Kafka a must-have?", "Can the team accept a 60-day notice?"]}
+    assert "Data Engineer" in seen["prompt"] and "Vadodara" in seen["prompt"]
+    assert "Total experience (years): 5" in seen["prompt"]
+
+
+def test_jd_questions_fall_back_when_the_model_fails(client, bridge_on, monkeypatch):
+    from app.services import llm_service
+
+    def broken(*a, **k):
+        raise RuntimeError("all keys exhausted")
+
+    monkeypatch.setattr(llm_service, "generate_json", broken)
+    r = _ask_jd(client, {"job_title": "QA Lead"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["source"] == "fallback" and 5 <= len(body["questions"]) <= 8
+    assert any("QA Lead" in q for q in body["questions"])
+
+
+def test_jd_questions_need_an_enabled_organization(client, bridge_on):
+    assert _ask_jd(client, {"job_title": "X"}, org=ORG + 1).status_code == 404
