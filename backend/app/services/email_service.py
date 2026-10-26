@@ -14,6 +14,12 @@ def _send_via_smtp(to_email: str, msg: MIMEMultipart) -> None:
         server.sendmail(settings.SMTP_USER, [to_email], msg.as_string())
 
 
+def smtp_missing() -> list[str]:
+    """SMTP settings that are unset, so a caller can say exactly why email
+    can't go out (an empty list means email is configured)."""
+    return [name for name in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD") if not getattr(settings, name, None)]
+
+
 def _send_email(to_email: str, subject: str, body: str) -> tuple[bool, Optional[str]]:
     """Shared real-SMTP send with retry+backoff (services/resilience.py).
     Returns (ok, error_message) — error_message is None on success, and is
@@ -54,7 +60,7 @@ def send_invite_email(to_email: str, role_title: str, interview_link: str, when:
         f"{role_title} role.{timing}\n\nWhen you're ready, click the link below to begin:\n"
         f"{interview_link}\n\nA few tips before you start:\n"
         "- Use a quiet room with a working camera and microphone.\n"
-        "- Have your resume ready (PDF only).\n"
+        "- If you are asked for your resume, have it ready as a PDF.\n"
         "- The interviewer asks about six questions; it usually takes 10-15 minutes.\n\n"
         "Good luck!\nFin AI"
     )

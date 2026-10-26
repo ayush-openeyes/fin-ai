@@ -129,6 +129,29 @@ def test_calendar_failure_is_reported_not_faked(env, monkeypatch):
     assert body["interview"]["calendar_html_link"] is None
 
 
+def test_email_failure_names_missing_smtp_settings(env, monkeypatch):
+    """Unconfigured email says what is missing, not that a provider refused."""
+    _stub_calendar(monkeypatch, {"status": "skipped"})
+    monkeypatch.setattr(email_service, "send_invite_email", lambda *a, **k: False)
+    monkeypatch.setattr(email_service.settings, "SMTP_HOST", "smtp.example.test")
+    monkeypatch.setattr(email_service.settings, "SMTP_USER", "")
+    monkeypatch.setattr(email_service.settings, "SMTP_PASSWORD", "")
+    url = f"/api/v1/recruitment/applications/{env['app_id']}/interviews"
+    body = env["client"].post(url, json={"mode": "ai_screening", "scheduled_at": _when()}).json()
+    assert body["steps"]["email"] == {
+        "status": "failed",
+        "error": "Email is not configured on the server — missing: SMTP_USER, SMTP_PASSWORD. Share the link manually.",
+    }
+    # Configured but refused: the provider message, as before.
+    monkeypatch.setattr(email_service.settings, "SMTP_USER", "hr@example.test")
+    monkeypatch.setattr(email_service.settings, "SMTP_PASSWORD", "x")
+    s = env["Session"]()
+    s.get(models.ScreeningSession, s.get(models.Application, env["app_id"]).screening_session_id).status = "completed"
+    s.commit()
+    body = env["client"].post(url, json={"mode": "ai_screening", "scheduled_at": _when()}).json()
+    assert body["steps"]["email"]["error"] == "The email provider didn't accept the message. Share the link manually."
+
+
 def test_panel_interview_without_calendar_has_no_made_up_meet_link(env):
     r = env["client"].post(f"/api/v1/recruitment/applications/{env['app_id']}/interviews",
                            json={"mode": "human", "scheduled_at": _when(), "add_to_calendar": False})

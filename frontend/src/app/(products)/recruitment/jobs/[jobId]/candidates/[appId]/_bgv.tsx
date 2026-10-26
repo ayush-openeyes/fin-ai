@@ -5,6 +5,7 @@ import { AlertTriangle, Check, Copy, ExternalLink, Eye, Loader2, Mail, PenLine }
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { useToast } from "@/components/ui/toast";
+import { copyText } from "@/lib/clipboard";
 import {
   errorMessage, triggerBackgroundVerification,
   type Application360, type BackgroundVerificationResponse, type WorkHistoryEntry,
@@ -318,7 +319,10 @@ function EmailPreview({ result }: { result: BackgroundVerificationResponse }) {
   const [copied, setCopied] = useState<"all" | "body" | null>(null);
 
   const copy = async (what: "all" | "body") => {
-    await navigator.clipboard.writeText(what === "all" ? `Subject: ${email.subject}\n\n${body}` : body);
+    if (!(await copyText(what === "all" ? `Subject: ${email.subject}\n\n${body}` : body))) {
+      toast("error", "Couldn't copy automatically. Select the text and press Ctrl+C.");
+      return;
+    }
     setCopied(what);
     toast("success", what === "all" ? "Subject and email copied." : "Email body copied.");
     setTimeout(() => setCopied(null), 2500);

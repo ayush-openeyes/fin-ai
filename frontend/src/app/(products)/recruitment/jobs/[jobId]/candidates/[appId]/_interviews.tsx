@@ -7,6 +7,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { useToast } from "@/components/ui/toast";
+import { copyText } from "@/lib/clipboard";
 import {
   errorMessage, getInterviewReport, scheduleInterview,
   type Application360, type InterviewInfo, type InterviewMode, type InterviewReport, type ScheduleInterviewResponse,
@@ -89,24 +90,28 @@ function defaultWhen(): string {
 }
 
 function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   return (
     <Button
       type="button"
       variant="outline"
-      onClick={() => {
-        navigator.clipboard.writeText(value).then(
-          () => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
-          },
-          () => undefined,
-        );
+      onClick={async () => {
+        const ok = await copyText(value);
+        setState(ok ? "copied" : "failed");
+        setTimeout(() => setState("idle"), ok ? 2000 : 4000);
       }}
-      className={btnSecondary}
+      className={`${btnSecondary} transition-colors ${
+        state === "copied" ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700" : ""
+      } ${state === "failed" ? "border-amber-300 bg-amber-50 text-amber-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700" : ""}`}
+      aria-live="polite"
+      data-copy-state={state}
     >
-      {copied ? <Check className="mr-1.5 h-4 w-4 text-emerald-600" /> : <Copy className="mr-1.5 h-4 w-4 text-zinc-400" />}
-      {copied ? "Copied" : label}
+      {state === "copied" ? (
+        <Check className="mr-1.5 h-4 w-4 text-emerald-600" />
+      ) : (
+        <Copy className="mr-1.5 h-4 w-4 text-zinc-400" />
+      )}
+      {state === "copied" ? "Copied!" : state === "failed" ? "Press Ctrl+C to copy" : label}
     </Button>
   );
 }

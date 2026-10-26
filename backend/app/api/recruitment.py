@@ -1261,7 +1261,7 @@ def schedule_interview(
     if body.mode == "human":
         ownership.refuse_if_retired("Scheduling a panel interview", user.email)
     from ..services import interview_scheduling as sched
-    from ..services.email_service import send_invite_email
+    from ..services.email_service import send_invite_email, smtp_missing
 
     app = rs.get_application_for_user(db, user, application_id, rs.ACTION_DECIDE)
     cand = db.get(Candidate, app.candidate_id)
@@ -1345,8 +1345,12 @@ def schedule_interview(
     if body.mode == "ai_screening":
         if body.send_invite_email:
             sent = send_invite_email(cand.email, job.title, link, when=when_text)
+            missing = [] if sent else smtp_missing()
             steps["email"] = {"status": "sent"} if sent else {
-                "status": "failed", "error": "The email provider didn't accept the message. Share the link manually."}
+                "status": "failed",
+                "error": (f"Email is not configured on the server — missing: {', '.join(missing)}. Share the link manually."
+                          if missing else "The email provider didn't accept the message. Share the link manually."),
+            }
         else:
             steps["email"] = {"status": "skipped"}
 
