@@ -31,22 +31,53 @@ from ..services.llmops_identity import LLMOpsIdentity, get_llmops_identity
 # user and must not be forced to become one just to open their interview link.
 router = APIRouter(prefix="/screening", tags=["screening"])
 
+def _resume_on_file(db: Session, session_id: str) -> Optional[models.Candidate]:
+    """The candidate behind an invite sent from Recruitment, when their resume
+    is already stored — so the candidate doesn't have to upload it again.
+
+    Found through the application (or scheduled interview) the invite was
+    created for. Only a file inside the resumes folder counts; the file itself
+    is never returned to the candidate's browser, only used server-side."""
+    candidate_id = (
+        db.query(models.Application.candidate_id).filter(models.Application.screening_session_id == session_id).scalar()
+        or db.query(models.Interview.candidate_id).filter(models.Interview.screening_session_id == session_id).scalar()
+    )
+    cand = db.get(models.Candidate, candidate_id) if candidate_id else None
+    if not cand or not cand.resume_file_path:
+        return None
+    from .recruitment import RESUME_DIR
+
+    root = os.path.abspath(RESUME_DIR)
+    path = os.path.abspath(cand.resume_file_path)
+    if os.path.commonpath([path, root]) != root or not os.path.isfile(path):
+        return None
+    return cand
+
 
 @router.post("/start")
 async def start_screening(
-    resume: UploadFile = File(...),
+    resume: Optional[UploadFile] = File(None),
     role_title: str = Form(...),
     jd_text: str = Form(""),
     session_id: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
-    ext = os.path.splitext(resume.filename or "")[1].lower()
-    if ext != ".pdf":
-        raise HTTPException(status_code=400, detail="Only PDF resumes are supported.")
-
-    content = await resume.read()
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded resume file is empty.")
+    if resume is not None and resume.filename:
+        ext = os.path.splitext(resume.filename or "")[1].lower()
+        if ext != ".pdf":
+            raise HTTPException(status_code=400, detail="Only PDF resumes are supported.")
+        content = await resume.read()
+        if not content:
+            raise HTTPException(status_code=400, detail="Uploaded resume file is empty.")
+    else:
+        # No upload: an invite from Recruitment uses the resume HR already has.
+        on_file = _resume_on_file(db, session_id) if session_id else None
+        if not on_file:
+            raise HTTPException(status_code=400, detail="Please upload your resume (PDF) to start.")
+        with open(on_file.resume_file_path, "rb") as fh:
+            content = fh.read()
+        if not content:
+            raise HTTPException(status_code=400, detail="Please upload your resume (PDF) to start.")
 
     if not role_title.strip():
         raise HTTPException(status_code=400, detail="Role title is required.")
@@ -197,12 +228,15 @@ def get_session(session_id: str, db: Session = Depends(get_db)):
         session.status = "opened"
         db.commit()
 
+    on_file = _resume_on_file(db, session.id)
     return {
         "session_id": session.id,
         "email": session.email,
         "role_title": session.role_title,
         "jd_text": session.jd_text,
         "status": session.status,
+        "resume_on_file": bool(on_file),
+        "resume_filename": (on_file.resume_filename or "resume.pdf") if on_file else None,
     }
 
 

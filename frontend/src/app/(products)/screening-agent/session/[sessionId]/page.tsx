@@ -13,6 +13,9 @@ interface SessionData {
   role_title: string;
   jd_text: string | null;
   status: string;
+  /** Set for an invite from Recruitment when HR already has the resume. */
+  resume_on_file?: boolean;
+  resume_filename?: string | null;
 }
 
 export default function ScreeningSessionPage({ params }: { params: Promise<{ sessionId: string }> }) {
@@ -91,8 +94,10 @@ export default function ScreeningSessionPage({ params }: { params: Promise<{ ses
                 You&rsquo;re invited to interview for {session.role_title}
               </h1>
               <p className="text-zinc-500 text-sm">
-                Upload your resume (PDF) below, then click Start Interview when you&rsquo;re ready. Make sure your camera
-                and microphone are working and you&rsquo;re in a quiet space.
+                {session.resume_on_file
+                  ? "Your resume is already with the hiring team, so just click Start Interview when you\u2019re ready."
+                  : "Upload your resume (PDF) below, then click Start Interview when you\u2019re ready."}{" "}
+                Make sure your camera and microphone are working and you&rsquo;re in a quiet space.
               </p>
             </div>
             <InterviewRoom
@@ -100,6 +105,7 @@ export default function ScreeningSessionPage({ params }: { params: Promise<{ ses
               initialJdText={session.jd_text || ""}
               sessionId={session.session_id}
               email={session.email}
+              resumeOnFile={session.resume_on_file ? session.resume_filename || "resume.pdf" : null}
               roleFieldsLocked
               candidateView
             />

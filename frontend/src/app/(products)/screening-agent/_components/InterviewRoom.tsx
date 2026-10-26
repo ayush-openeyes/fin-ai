@@ -171,6 +171,9 @@ export interface InterviewRoomProps {
   sessionId?: string;
   email?: string;
   roleFieldsLocked?: boolean;
+  /** Invite-link mode: the resume HR already has for this candidate (its file
+   * name). The interview can start without an upload; the server uses it. */
+  resumeOnFile?: string | null;
   /** Invite-link mode: the candidate sees a submission confirmation, not the
    * scored report — that evaluation is for the hiring team (Recruitment). */
   candidateView?: boolean;
@@ -182,6 +185,7 @@ export default function InterviewRoom({
   sessionId,
   email,
   roleFieldsLocked = false,
+  resumeOnFile = null,
   candidateView = false,
 }: InterviewRoomProps) {
   const {
@@ -952,7 +956,7 @@ export default function InterviewRoom({
   }, [phase, stopSpeakerCapture]);
 
   const startInterview = useCallback(async () => {
-    if (!resumeFile || !roleTitle.trim()) return;
+    if (!(resumeFile || (resumeOnFile && sessionId)) || !roleTitle.trim()) return;
     // Still inside the Start click's user gesture: browsers only let audio
     // start from one, and everything after this point is behind an await.
     const player = getPlayer();
@@ -981,7 +985,8 @@ export default function InterviewRoom({
     if (monitorVoice) await startSpeakerCapture();
     try {
       const formData = new FormData();
-      formData.append("resume", resumeFile);
+      // Without an upload, the server uses the resume on file for this invite.
+      if (resumeFile) formData.append("resume", resumeFile);
       formData.append("role_title", roleTitle || DEFAULT_ROLE);
       formData.append("jd_text", jdText || "");
       if (sessionId) formData.append("session_id", sessionId);
@@ -1013,7 +1018,7 @@ export default function InterviewRoom({
       setPhase("error");
     }
   }, [
-    resumeFile, roleTitle, jdText, sessionId, startProctoring, addTurn, speak, getPlayer,
+    resumeFile, resumeOnFile, roleTitle, jdText, sessionId, startProctoring, addTurn, speak, getPlayer,
     screenRecordingEnabled, startScreenRecording, startScreenCheck, behavioralRecordingConsent,
     startBehavioralRecording, speakerMonitorConsent, startSpeakerCapture,
   ]);
@@ -1259,7 +1264,7 @@ export default function InterviewRoom({
 
   const isLive = proctoring.status === "live";
   const canEditSetup = phase === "setup";
-  const canStart = Boolean(roleTitle.trim() && resumeFile);
+  const canStart = Boolean(roleTitle.trim() && (resumeFile || (resumeOnFile && sessionId)));
   const candidateTurnsSoFar = transcript.filter((t) => t.role === "candidate").length;
 
   if (canEditSetup) {
@@ -1353,8 +1358,19 @@ export default function InterviewRoom({
           </label>
           <label className="block sm:col-span-2">
             <span className="text-[11px] font-semibold text-zinc-500 mb-1 block">
-              Resume (PDF) <span className="text-red-500">*</span>
+              {resumeOnFile ? (
+                "Resume (PDF) — optional, to use a different one"
+              ) : (
+                <>
+                  Resume (PDF) <span className="text-red-500">*</span>
+                </>
+              )}
             </span>
+            {resumeOnFile && !resumeFile && (
+              <span className="mb-1.5 block text-[11px] text-emerald-600" data-testid="resume-on-file">
+                Your resume is already on file ({resumeOnFile}) — no upload needed.
+              </span>
+            )}
             <input
               type="file"
               accept="application/pdf,.pdf"
