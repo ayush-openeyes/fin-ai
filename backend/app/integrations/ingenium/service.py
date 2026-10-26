@@ -238,8 +238,10 @@ def mirror_stage(db: Session, org_id: int, data: Dict[str, Any], event_id: str) 
         external_id = int(data["application_id"])
     except (KeyError, TypeError, ValueError):
         raise Rejected(422, "application_id is required")
-    target = finai_stage_for(data.get("stage"))
-    if target is None:
+    ingenium_stage = str(data.get("stage") or "")
+    on_hold = ingenium_stage == contract.INGENIUM_ON_HOLD
+    target = finai_stage_for(ingenium_stage)
+    if target is None and not on_hold:
         raise Rejected(422, f"Unknown Ingenium stage {data.get('stage')!r}")
     link = get_link(db, LINK_APPLICATION, org_id, external_id)
     app = db.get(Application, link.local_id) if link else None
@@ -254,8 +256,22 @@ def mirror_stage(db: Session, org_id: int, data: Dict[str, Any], event_id: str) 
         raise Rejected(503, "Fin AI is still processing this application's resume")
     if version is not None:
         link.last_version = version
-    if app.stage == target or contract.FINAI_TO_INGENIUM_STAGE.get(app.stage) == data.get("stage"):
-        return "unchanged"  # e.g. Fin AI's SHORTLISTED already reads as Ingenium's Screening
+    previous_label = app.ingenium_stage
+    app.ingenium_stage = ingenium_stage
+    if on_hold or app.stage == target or contract.FINAI_TO_INGENIUM_STAGE.get(app.stage) == ingenium_stage:
+        # Same Fin AI stage (e.g. Recruiter Shortlisted -> Candidate Contacted
+        # are both SHORTLISTED), or a pause: only the name shown changes.
+        if previous_label == ingenium_stage or rs.stage_label(app) is None:
+            return "unchanged"  # e.g. an earlier name that Fin AI's finer stage already covers
+        rs.record_activity(
+            db, candidate_id=app.candidate_id, application_id=app.id, job_id=app.job_id,
+            event_type="candidate.stage_changed",
+            summary=f"Stage set to {ingenium_stage} in Ingenium",
+            actor_type=rs.ACTOR_HR, actor_user_id=service_user(db).id,
+            payload={"from": previous_label, "to": ingenium_stage, "source": "ingenium"},
+            dedupe_key=f"ingenium:{event_id}",
+        )
+        return "relabelled"
 
     current = app.stage
     moved = db.execute(
@@ -268,7 +284,7 @@ def mirror_stage(db: Session, org_id: int, data: Dict[str, Any], event_id: str) 
     rs.record_activity(
         db, candidate_id=app.candidate_id, application_id=app.id, job_id=app.job_id,
         event_type=rs._STAGE_EVENT.get(target, "candidate.stage_changed"),
-        summary=f"Stage set to {rs._STAGE_LABEL.get(target, target)} in Ingenium",
+        summary=f"Stage set to {ingenium_stage} in Ingenium",
         actor_type=rs.ACTOR_HR, actor_user_id=service_user(db).id,
         payload={"from": current, "to": target, "source": "ingenium"},
         dedupe_key=f"ingenium:{event_id}",
@@ -346,6 +362,7 @@ def mirror_application(db: Session, org_id: int, data: Dict[str, Any], event_id:
         app = Application(
             id=str(uuid.uuid4()), candidate_id=candidate.id, job_id=role.id,
             stage=finai_stage_for(data.get("stage")) or models.STAGE_APPLIED,
+            ingenium_stage=_clean(data.get("stage"), 64),
             analysis_status=rs.ANALYSIS_NOT_REQUESTED,
         )
         db.add(app)

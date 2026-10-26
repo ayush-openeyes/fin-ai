@@ -726,7 +726,7 @@ export default function JobWorkspacePage() {
 
                         {/* Stage */}
                         <td className="px-4 py-3.5">
-                          <StageBadge stage={app.stage} />
+                          <StageBadge stage={app.stage} label={app.stage_label} />
                         </td>
 
                         {/* Action */}

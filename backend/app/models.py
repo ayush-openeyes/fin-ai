@@ -783,6 +783,10 @@ class Application(Base):
     candidate_id = Column(String, ForeignKey("candidates.id"), nullable=False, index=True)
     job_id = Column(String, ForeignKey("roles.id"), nullable=False, index=True)
     stage = Column(String, nullable=False, default=STAGE_PROCESSING, server_default=STAGE_PROCESSING, index=True)
+    # The stage name Ingenium shows (e.g. "Candidate Contacted"), for synced
+    # applications. Display only: `stage` above stays the Fin AI stage that
+    # every count and rule uses.
+    ingenium_stage = Column(String, nullable=True)
 
     # ── AI-derived, all nullable: null means "not computed", never zero ──
     ats_score = Column(Integer, nullable=True)           # resume quality, independent of any JD

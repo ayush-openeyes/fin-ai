@@ -72,6 +72,7 @@ async def lifespan(app: FastAPI):
         added_columns = {
             "candidates": (("summary", "TEXT"), ("work_history", json_type)),
             "screening_sessions": (("transcript", json_type), ("started_at", ts_type), ("completed_at", ts_type)),
+            "applications": (("ingenium_stage", "TEXT"),),
             "interviews": (
                 ("duration_minutes", "INTEGER"), ("calendar_html_link", "TEXT"),
                 ("status_detail", "TEXT"), ("completed_at", ts_type),

@@ -303,6 +303,64 @@ def test_equivalent_finer_stage_is_left_alone(client, bridge_on, db_factory):
     db.close()
 
 
+def test_recruitment_stages_mirror_onto_finai_stages_and_show_their_name(client, bridge_on, db_factory):
+    """The 2026-10-26 recruitment stages: Fin AI keeps its own stage for every
+    count and rule, and shows Ingenium's name while it still applies."""
+    from app.services import recruitment_service as rs
+
+    db = db_factory()
+    app = make_linked_application(db, stage=models.STAGE_APPLIED)
+    db.close()
+    steps = [
+        ("Initial Screening", "mirrored", models.STAGE_SCREENING),
+        ("Recruiter Shortlisted", "mirrored", models.STAGE_SHORTLISTED),
+        ("Candidate Contacted", "relabelled", models.STAGE_SHORTLISTED),
+        ("Profile Shared with Hiring Manager", "relabelled", models.STAGE_SHORTLISTED),
+        ("First Technical Interview", "mirrored", models.STAGE_INTERVIEW),
+        ("Documentation & Reference Check", "relabelled", models.STAGE_INTERVIEW),
+        ("On Hold", "relabelled", models.STAGE_INTERVIEW),
+        ("Offer Released", "mirrored", models.STAGE_OFFER),
+        ("Notice Period / Joining Follow-up", "relabelled", models.STAGE_OFFER),
+        ("Joined", "mirrored", models.STAGE_HIRED),
+        ("Joined", "unchanged", models.STAGE_HIRED),
+    ]
+    for name, status, finai_stage in steps:
+        assert post(client, stage_event(name)).json()["status"] == status, name
+        db = db_factory()
+        row = db.get(models.Application, app.id)
+        assert (row.stage, row.ingenium_stage, rs.stage_label(row)) == (finai_stage, name, name), name
+        db.close()
+    db = db_factory()
+    summaries = [a.summary for a in db.query(models.CandidateActivity).filter_by(application_id=app.id)]
+    assert "Stage set to Candidate Contacted in Ingenium" in summaries
+    assert "Stage set to Joined in Ingenium" in summaries
+    assert len(summaries) == len(steps) - 1  # the repeat adds nothing
+    db.close()
+
+
+def test_withdrawn_by_candidate_and_unknown_stages(client, bridge_on, db_factory):
+    db = db_factory()
+    app = make_linked_application(db)
+    db.close()
+    assert post(client, stage_event("Withdrawn by Candidate")).json()["status"] == "mirrored"
+    assert post(client, stage_event("Lunch")).status_code == 422
+    db = db_factory()
+    assert db.get(models.Application, app.id).stage == models.STAGE_WITHDRAWN
+    db.close()
+
+
+def test_a_stale_ingenium_name_is_not_shown_after_finai_moves_on(db_factory):
+    from app.services import recruitment_service as rs
+
+    db = db_factory()
+    app = make_linked_application(db, stage=models.STAGE_SHORTLISTED)
+    app.ingenium_stage = "Candidate Contacted"
+    assert rs.stage_label(app) == "Candidate Contacted"
+    app.stage = models.STAGE_INTERVIEW  # e.g. an AI interview was scheduled in Fin AI
+    assert rs.stage_label(app) is None
+    db.close()
+
+
 def test_stage_for_unlinked_application_is_ignored(client, bridge_on):
     assert post(client, stage_event("Interview", application_id=999)).json()["status"] == "ignored"
 
@@ -441,9 +499,22 @@ def test_contract_matches_ingenium_copy():
     """The two copies are kept in sync by hand; the stage maps are what
     would silently corrupt data if they drifted, so pin them here."""
     assert contract.CONTRACT_VERSION == "1"
+    legacy = {"Applied", "Screening", "Interview", "Offer", "Hired", "Rejected", "Withdrawn"}
     for stage, finai_stage in contract.INGENIUM_TO_FINAI_STAGE.items():
-        assert contract.FINAI_TO_INGENIUM_STAGE[finai_stage] == stage
+        assert finai_stage in models.ALL_STAGES, stage
+        if stage in legacy:  # the earlier names still round-trip exactly
+            assert contract.FINAI_TO_INGENIUM_STAGE[finai_stage] == stage
     assert set(contract.FINAI_TO_INGENIUM_STAGE) == set(models.ALL_STAGES) | {models.STAGE_PROCESSING}
+    # The recruitment stages, all of them, as Ingenium sends them.
+    recruitment = [
+        "Resume Received", "Initial Screening", "Recruiter Shortlisted", "Candidate Contacted",
+        "Profile Shared with Hiring Manager", "Hiring Manager Shortlisted", "First Technical Interview",
+        "Practical Assessment", "Managerial / Final Interview", "HR Discussion",
+        "Documentation & Reference Check", "Offer Released", "Offer Accepted",
+        "Notice Period / Joining Follow-up", "Joined", "Rejected", "Withdrawn by Candidate",
+    ]
+    assert all(name in contract.INGENIUM_TO_FINAI_STAGE for name in recruitment)
+    assert contract.INGENIUM_ON_HOLD == "On Hold" and "On Hold" not in contract.INGENIUM_TO_FINAI_STAGE
 
 
 # ── Review fixes ─────────────────────────────────────────────────────────

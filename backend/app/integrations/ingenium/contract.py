@@ -56,6 +56,24 @@ ACTIONS = (ACTION_ANALYZE, ACTION_FRAUD_SCAN, ACTION_SCREENING_INVITE)
 # Ingenium owns the stage. Fin AI mirrors it with the closest stage it has;
 # Fin AI's finer-grained stages fold back onto Ingenium's for display only.
 INGENIUM_TO_FINAI_STAGE: dict[str, str] = {
+    # The recruitment stages (2026-10-26 process), in order.
+    "Resume Received": "APPLIED",
+    "Initial Screening": "SCREENING",
+    "Recruiter Shortlisted": "SHORTLISTED",
+    "Candidate Contacted": "SHORTLISTED",
+    "Profile Shared with Hiring Manager": "SHORTLISTED",
+    "Hiring Manager Shortlisted": "SHORTLISTED",
+    "First Technical Interview": "INTERVIEW",
+    "Practical Assessment": "INTERVIEW",
+    "Managerial / Final Interview": "INTERVIEW",
+    "HR Discussion": "INTERVIEW",
+    "Documentation & Reference Check": "INTERVIEW",
+    "Offer Released": "OFFER",
+    "Offer Accepted": "OFFER",
+    "Notice Period / Joining Follow-up": "OFFER",
+    "Joined": "HIRED",
+    "Withdrawn by Candidate": "WITHDRAWN",
+    # Earlier names, still sent for history and by older builds.
     "Applied": "APPLIED",
     "Screening": "SCREENING",
     "Interview": "INTERVIEW",
@@ -64,6 +82,10 @@ INGENIUM_TO_FINAI_STAGE: dict[str, str] = {
     "Rejected": "REJECTED",
     "Withdrawn": "WITHDRAWN",
 }
+
+#: A pause, not a position: the candidate keeps the Fin AI stage they had and
+#: only the stage name shown changes.
+INGENIUM_ON_HOLD = "On Hold"
 
 FINAI_TO_INGENIUM_STAGE: dict[str, str] = {
     "PROCESSING": "Applied",

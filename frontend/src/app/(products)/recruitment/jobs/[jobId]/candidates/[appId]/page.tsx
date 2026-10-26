@@ -720,7 +720,7 @@ export default function CandidateDetailPage() {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <h1 className="text-xl font-semibold tracking-tight text-zinc-900">{name}</h1>
-                <StatusDot tone={STAGE_TONE[application.stage] as Tone}>{STAGE_LABEL[application.stage]}</StatusDot>
+                <StatusDot tone={STAGE_TONE[application.stage] as Tone}>{application.stage_label || STAGE_LABEL[application.stage]}</StatusDot>
                 {candidate.is_demo && (
                   <Tag className="text-zinc-500" >Demo data</Tag>
                 )}

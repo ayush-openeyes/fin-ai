@@ -185,7 +185,7 @@ export function DashboardList({ group, onClose }: { group: DashboardGroup; onClo
                       {row.job.department ? <div className="text-xs text-zinc-400">{row.job.department}</div> : null}
                     </td>
                     <td className="px-3 py-2">
-                      <StageBadge stage={row.stage} />
+                      <StageBadge stage={row.stage} label={row.stage_label} />
                     </td>
                     <td className="px-3 py-2">
                       <ScoreCell score={row.scores.match_score} />

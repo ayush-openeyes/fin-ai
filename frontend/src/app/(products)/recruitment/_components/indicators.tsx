@@ -98,7 +98,9 @@ const STAGE_CONFIG: Record<Stage, { badge: string; dot: string }> = {
   },
 };
 
-export function StageBadge({ stage }: { stage: Stage }) {
+/** `label` is Ingenium's stage name for a synced candidate; the colour still
+ * follows Fin AI's stage. */
+export function StageBadge({ stage, label }: { stage: Stage; label?: string | null }) {
   const cfg = STAGE_CONFIG[stage] || {
     badge: "bg-zinc-100 text-zinc-700 border-zinc-200",
     dot: "bg-zinc-400",
@@ -116,7 +118,7 @@ export function StageBadge({ stage }: { stage: Stage }) {
       ) : (
         <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", cfg.dot)} />
       )}
-      <span>{STAGE_LABEL[stage] || stage}</span>
+      <span>{label || STAGE_LABEL[stage] || stage}</span>
     </span>
   );
 }

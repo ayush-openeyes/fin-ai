@@ -89,6 +89,8 @@ export interface ApplicationRow {
   id: string;
   job_id: string;
   stage: Stage;
+  /** Ingenium's stage name for a synced candidate (e.g. "Candidate Contacted"). */
+  stage_label?: string | null;
   candidate: CandidateBrief;
   scores: { ats_score: Score; match_score: Score; skill_match_score: Score };
   recommendation: string | null;
@@ -290,6 +292,7 @@ export interface Application360 {
     id: string;
     job_id: string;
     stage: Stage;
+    stage_label?: string | null;
     scores: { ats_score: Score; match_score: Score; skill_match_score: Score };
     analysis: AnalysisDetail;
     score_provenance: Record<string, unknown>;

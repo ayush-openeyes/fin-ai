@@ -147,7 +147,7 @@ def _candidate_out(c: Candidate, user: User) -> Dict[str, Any]:
 def _application_out(app: Application, cand: Candidate, user: User) -> Dict[str, Any]:
     match = rs.score_view(app, "match_score")
     return {
-        "id": app.id, "job_id": app.job_id, "stage": app.stage,
+        "id": app.id, "job_id": app.job_id, "stage": app.stage, "stage_label": rs.stage_label(app),
         "candidate": _candidate_out(cand, user),
         "scores": {k: rs.score_view(app, k) for k in ("ats_score", "match_score", "skill_match_score")},
         # A recommendation is only meaningful alongside a match score that exists.
@@ -769,7 +769,7 @@ def application_360(
 
     return {
         "application": {
-            "id": app.id, "job_id": app.job_id, "stage": app.stage,
+            "id": app.id, "job_id": app.job_id, "stage": app.stage, "stage_label": rs.stage_label(app),
             "scores": scores, "analysis": analysis,
             "score_provenance": app.score_provenance or {},
             "created_at": _iso(app.created_at),

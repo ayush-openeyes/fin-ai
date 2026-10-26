@@ -38,6 +38,21 @@ from ..models import (
 
 logger = logging.getLogger(__name__)
 
+
+def stage_label(app: Application) -> Optional[str]:
+    """The stage name Ingenium shows for a synced application (e.g. "Candidate
+    Contacted"), while it still describes Fin AI's stage — Fin AI may have
+    moved the application since, e.g. after an AI interview. None means show
+    Fin AI's own stage name."""
+    from ..integrations.ingenium import contract
+
+    label = app.ingenium_stage
+    if not label:
+        return None
+    if label == contract.INGENIUM_ON_HOLD or contract.INGENIUM_TO_FINAI_STAGE.get(label) == app.stage:
+        return label
+    return None
+
 ACTOR_HR = "hr"
 ACTOR_AI = "ai"
 ACTOR_SYSTEM = "system"
