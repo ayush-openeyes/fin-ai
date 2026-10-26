@@ -14,7 +14,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { errorMessage, listJobs, updateJob, deleteJob, type Job } from "@/lib/recruitmentApi";
+import { errorMessage, listJobs, updateJob, deleteJob, type DashboardGroup, type Job } from "@/lib/recruitmentApi";
+import { DashboardList } from "./_components/DashboardList";
 import { JobFormDialog } from "./_components/JobFormDialog";
 import { HIRING_EDITS_IN_FINAI } from "./_components/ownership";
 import { useRecruitment } from "./_components/RecruitmentShell";
@@ -157,6 +158,9 @@ export default function PositionsPage() {
   const [status, setStatus] = useState<StatusFilter>("all");
   const [dept, setDept] = useState("all");
   const [stage, setStage] = useState("all");
+  // The tile whose complete candidate list is open under the tiles (null = none).
+  const [listGroup, setListGroup] = useState<DashboardGroup | null>(null);
+  const toggleList = (group: DashboardGroup) => setListGroup((g) => (g === group ? null : group));
   const [pendingDelete, setPendingDelete] = useState<Job | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -176,13 +180,15 @@ export default function PositionsPage() {
   const jobs = useMemo(() => (loaded && "jobs" in loaded ? loaded.jobs : []), [loaded]);
 
   const stats = useMemo(() => {
-    let candidates = 0, evaluating = 0, outcomes = 0;
+    let candidates = 0, evaluating = 0, outcomes = 0, joined = 0;
     for (const j of jobs) {
       candidates += j.total_candidates;
       evaluating += (j.pipeline.SCREENING ?? 0) + (j.pipeline.SHORTLISTED ?? 0) + (j.pipeline.INTERVIEW ?? 0);
       outcomes += (j.pipeline.OFFER ?? 0) + (j.pipeline.HIRED ?? 0);
+      // "Joined" = hired, the same name Ingenium gives its Hired stage.
+      joined += j.pipeline.HIRED ?? 0;
     }
-    return { open: jobs.filter((j) => j.status === "open").length, candidates, evaluating, outcomes };
+    return { open: jobs.filter((j) => j.status === "open").length, candidates, evaluating, outcomes, joined };
   }, [jobs]);
 
   const departments = useMemo(
@@ -300,18 +306,49 @@ export default function PositionsPage() {
       </div>
 
       {/* ── Stats ── */}
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-zinc-200 bg-zinc-200 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-zinc-200 bg-zinc-200 sm:grid-cols-3 lg:grid-cols-5">
         <Stat
           label="Open positions"
           value={stats.open}
           hint="Accepting candidates"
-          onClick={() => setStatus(status === "open" ? "all" : "open")}
+          onClick={() => {
+            setListGroup(null); // the positions list is the table below
+            setStatus(status === "open" ? "all" : "open");
+          }}
           active={status === "open"}
         />
-        <Stat label="Candidates" value={stats.candidates} hint="Across all positions" />
-        <Stat label="In evaluation" value={stats.evaluating} hint="Screening, shortlist, interview" />
-        <Stat label="Offers & hires" value={stats.outcomes} hint="Offer extended or hired" />
+        <Stat
+          label="Candidates"
+          value={stats.candidates}
+          hint="Across all positions"
+          onClick={() => toggleList("all")}
+          active={listGroup === "all"}
+        />
+        <Stat
+          label="In evaluation"
+          value={stats.evaluating}
+          hint="Screening, shortlist, interview"
+          onClick={() => toggleList("evaluating")}
+          active={listGroup === "evaluating"}
+        />
+        <Stat
+          label="Offers & hires"
+          value={stats.outcomes}
+          hint="Offer extended or hired"
+          onClick={() => toggleList("outcomes")}
+          active={listGroup === "outcomes"}
+        />
+        <Stat
+          label="Joined"
+          value={stats.joined}
+          hint="Hired candidates"
+          onClick={() => toggleList("joined")}
+          active={listGroup === "joined"}
+        />
       </div>
+
+      {/* ── Complete list behind the selected tile ── */}
+      {listGroup ? <DashboardList group={listGroup} onClose={() => setListGroup(null)} /> : null}
 
       {/* ── Positions table ── */}
       <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white">

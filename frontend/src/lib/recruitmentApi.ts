@@ -576,6 +576,42 @@ export function listCandidates(jobId: string, q: CandidateQuery = {}, signal?: A
   );
 }
 
+/** Recruitment dashboard tiles -> the candidate list behind each one. */
+export type DashboardGroup = "all" | "evaluating" | "outcomes" | "joined";
+
+export interface DashboardRow extends ApplicationRow {
+  job: { id: string; title: string; status: string; department: string | null };
+}
+
+export interface DashboardPage {
+  total: number;
+  page: number;
+  page_size: number;
+  group: DashboardGroup;
+  items: DashboardRow[];
+}
+
+export type DashboardSort = "created_at" | "name" | "stage" | "match_score" | "ats_score" | "job";
+
+/** Every candidate in one dashboard group, across all positions (same scope
+ * and counts as the tiles). */
+export function listDashboardCandidates(
+  q: { group: DashboardGroup; q?: string; sort?: DashboardSort; order?: "asc" | "desc"; page?: number; pageSize?: number },
+  signal?: AbortSignal,
+) {
+  return request<DashboardPage>(
+    `/applications${qs({
+      group: q.group,
+      q: q.q,
+      sort: q.sort,
+      order: q.order,
+      page: q.page,
+      page_size: q.pageSize !== undefined ? Math.min(100, Math.max(1, q.pageSize)) : undefined,
+    })}`,
+    { signal },
+  );
+}
+
 export const setStage = (applicationId: string, stage: Stage, reason?: string) =>
   request<ApplicationRow>(`/applications/${applicationId}/stage`, {
     method: "POST",

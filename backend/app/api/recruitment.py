@@ -521,6 +521,34 @@ def list_candidates(
     }
 
 
+@router.get("/applications")
+def list_all_candidates(
+    group: str = Query("all", pattern="^(all|evaluating|outcomes|joined)$"),
+    q: Optional[str] = Query(None, max_length=100),
+    sort: str = Query("created_at", pattern="^(created_at|name|stage|match_score|ats_score|job)$"),
+    order: str = Query("desc", pattern="^(asc|desc)$"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=rs.MAX_PAGE_SIZE),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """The complete list behind a Recruitment dashboard tile: candidates
+    across all positions (all, in evaluation, offers & hires, or joined =
+    hired). Read-only; same visibility rules as the dashboard counts."""
+    rs.require_permission(user, rs.ACTION_VIEW)
+    rows, total = rs.list_all_applications(
+        db, user, group=group, q=q, sort=sort, order=order, page=page, page_size=page_size
+    )
+    return {
+        "total": total, "page": page, "page_size": page_size, "group": group,
+        "items": [
+            {**_application_out(app, cand, user),
+             "job": {"id": role.id, "title": role.title, "status": role.status, "department": role.department}}
+            for app, cand, role in rows
+        ],
+    }
+
+
 @router.post("/applications/{application_id}/stage")
 def set_stage(
     application_id: str, body: StageIn, db: Session = Depends(get_db), user: User = Depends(get_current_user),

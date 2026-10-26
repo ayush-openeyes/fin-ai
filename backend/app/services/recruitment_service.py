@@ -607,6 +607,63 @@ def _like_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _candidate_search(q: str, *extra_columns):
+    """Case-insensitive match on the candidate's name, email, current role or
+    skills (plus any extra columns, e.g. the job title)."""
+    like = f"%{_like_escape(q.strip().lower())}%"
+    columns = [Candidate.name, Candidate.email, Candidate.current_role, *extra_columns]
+    return or_(
+        *[func.lower(c).like(like, escape="\\") for c in columns],
+        func.lower(cast(Candidate.skills, String)).like(like, escape="\\"),
+    )
+
+
+#: Dashboard tiles -> the stages each one counts (None = every stage). Must
+#: match the sums the Recruitment dashboard makes from GET /jobs pipelines.
+DASHBOARD_GROUPS: Dict[str, Optional[Tuple[str, ...]]] = {
+    "all": None,
+    "evaluating": (STAGE_SCREENING, STAGE_SHORTLISTED, STAGE_INTERVIEW),
+    "outcomes": (STAGE_OFFER, STAGE_HIRED),
+    "joined": (STAGE_HIRED,),
+}
+
+_SORTABLE_ALL = {**_SORTABLE, "job": Role.title}
+
+
+def list_all_applications(
+    db: Session,
+    user: User,
+    *,
+    group: str = "all",
+    q: Optional[str] = None,
+    sort: str = "created_at",
+    order: str = "desc",
+    page: int = 1,
+    page_size: int = 50,
+) -> Tuple[List[Tuple[Application, Candidate, Role]], int]:
+    """Candidates across every position the user can see, for one dashboard
+    tile. Same scope as GET /jobs and its pipeline counts (visible, claimed
+    jobs; visible applications), so the list always matches the tile."""
+    page_size = max(1, min(page_size, MAX_PAGE_SIZE))
+    page = max(1, page)
+    query = (
+        db.query(Application, Candidate, Role)
+        .join(Candidate, Candidate.id == Application.candidate_id)
+        .join(Role, Role.id == Application.job_id)
+        .filter(visible_jobs_filter(user), Role.created_by.isnot(None), visible_applications_filter(user))
+    )
+    stages = DASHBOARD_GROUPS.get(group, None) if group in DASHBOARD_GROUPS else ()
+    if stages is not None:
+        query = query.filter(Application.stage.in_(stages))
+    if q and q.strip():
+        query = query.filter(_candidate_search(q, Role.title))
+    total = query.count()
+    col = _SORTABLE_ALL.get(sort, Application.created_at)
+    ordered = col.desc() if order != "asc" else col.asc()
+    query = query.order_by(col.is_(None), ordered, Application.id)
+    return query.offset((page - 1) * page_size).limit(page_size).all(), total
+
+
 def list_applications(
     db: Session,
     user: User,
@@ -637,13 +694,7 @@ def list_applications(
         .filter(Application.job_id == job_id, visible_applications_filter(user))
     )
     if q and q.strip():
-        like = f"%{_like_escape(q.strip().lower())}%"
-        query = query.filter(or_(
-            func.lower(Candidate.name).like(like, escape="\\"),
-            func.lower(Candidate.email).like(like, escape="\\"),
-            func.lower(Candidate.current_role).like(like, escape="\\"),
-            func.lower(cast(Candidate.skills, String)).like(like, escape="\\"),
-        ))
+        query = query.filter(_candidate_search(q))
     if stages:
         query = query.filter(Application.stage.in_([s for s in stages if s in ALL_STAGES]))
     # Score filters only ever match rows where a value exists, so a
