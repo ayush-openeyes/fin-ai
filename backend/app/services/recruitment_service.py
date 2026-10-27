@@ -39,6 +39,56 @@ from ..models import (
 logger = logging.getLogger(__name__)
 
 
+# ── Stage dates (dashboard tracking columns) ───────────────────────────
+
+#: Milestone -> the Application column holding the first date it was reached.
+MILESTONES = ("evaluation_at", "offer_at", "hire_at", "joined_at")
+_FINAI_MILESTONES = {
+    STAGE_SCREENING: ("evaluation_at",), STAGE_SHORTLISTED: ("evaluation_at",),
+    STAGE_INTERVIEW: ("evaluation_at",), STAGE_SELECTED: ("evaluation_at",),
+    STAGE_OFFER: ("offer_at",),
+    # A Fin AI-only job has no separate "offer accepted": hired is both.
+    STAGE_HIRED: ("hire_at", "joined_at"),
+}
+_INGENIUM_HIRE_STAGES = {"Offer Accepted", "Notice Period / Joining Follow-up"}
+_INGENIUM_GATES = {"Technical", "Practical 1", "Practical 2", "Managerial"}  # older history
+
+
+def milestones_for(*, finai_stage: Optional[str] = None, ingenium_stage: Optional[str] = None) -> Tuple[str, ...]:
+    """Which milestones entering this stage means. An Ingenium name is more
+    precise (it separates Offer Accepted from Joined), so it wins."""
+    if ingenium_stage:
+        from ..integrations.ingenium import contract
+
+        if ingenium_stage in _INGENIUM_HIRE_STAGES:
+            return ("hire_at",)
+        if ingenium_stage in ("Joined", "Hired"):
+            return ("hire_at", "joined_at")
+        mapped = STAGE_INTERVIEW if ingenium_stage in _INGENIUM_GATES else contract.INGENIUM_TO_FINAI_STAGE.get(ingenium_stage)
+        if mapped == STAGE_HIRED:
+            return ("hire_at", "joined_at")
+        return _FINAI_MILESTONES.get(mapped or "", ())
+    return _FINAI_MILESTONES.get(finai_stage or "", ())
+
+
+def record_milestones(app: Application, at: Optional[datetime] = None, *, finai_stage: Optional[str] = None,
+                      ingenium_stage: Optional[str] = None) -> List[str]:
+    """Stamp the first date of each milestone this stage reaches. Never moves a
+    date later; an earlier one (history arriving late) replaces it."""
+    when = at or datetime.now(timezone.utc)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    stamped = []
+    for name in milestones_for(finai_stage=finai_stage, ingenium_stage=ingenium_stage):
+        current = getattr(app, name)
+        if current is not None and current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        if current is None or when < current:
+            setattr(app, name, when)
+            stamped.append(name)
+    return stamped
+
+
 def stage_label(app: Application) -> Optional[str]:
     """The stage name Ingenium shows for a synced application (e.g. "Candidate
     Contacted"), while it still describes Fin AI's stage — Fin AI may have
@@ -396,6 +446,7 @@ def transition_stage(
     if moved.rowcount != 1:
         raise InvalidTransition("This candidate was just updated by someone else. Refresh and try again.")
     application.stage = target
+    record_milestones(application, finai_stage=target)
     who = (actor_user.name or actor_user.email) if actor_user else "System"
     summary = (
         f"{who} moved candidate to {_STAGE_LABEL[target]}"
@@ -642,7 +693,10 @@ DASHBOARD_GROUPS: Dict[str, Optional[Tuple[str, ...]]] = {
     "joined": (STAGE_HIRED,),
 }
 
-_SORTABLE_ALL = {**_SORTABLE, "job": Role.title}
+_SORTABLE_ALL = {
+    **_SORTABLE, "job": Role.title, "opened_at": Role.created_at,
+    **{name: getattr(Application, name) for name in MILESTONES},
+}
 
 
 def list_all_applications(

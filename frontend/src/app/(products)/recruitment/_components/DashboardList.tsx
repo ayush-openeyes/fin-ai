@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Loader2, Search, X } from "lucide-react";
 
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -11,7 +11,9 @@ import {
   listDashboardCandidates,
   type DashboardGroup,
   type DashboardPage,
+  type DashboardRow,
   type DashboardSort,
+  type StageDates,
 } from "@/lib/recruitmentApi";
 import { ScoreCell, StageBadge } from "./indicators";
 
@@ -37,9 +39,35 @@ const SORTS: { value: DashboardSort; label: string; order: "asc" | "desc" }[] = 
   { value: "job", label: "Position (A–Z)", order: "asc" },
   { value: "stage", label: "Stage", order: "asc" },
   { value: "match_score", label: "Best match", order: "desc" },
+  { value: "opened_at", label: "Position opened (newest)", order: "desc" },
+  { value: "evaluation_at", label: "Evaluation date (newest)", order: "desc" },
+  { value: "offer_at", label: "Offer date (newest)", order: "desc" },
+  { value: "hire_at", label: "Hire date (newest)", order: "desc" },
+  { value: "joined_at", label: "Joined date (newest)", order: "desc" },
+];
+
+/** The tracked milestones, in pipeline order: column label and its date. */
+const MILESTONES: { key: keyof StageDates; label: string; hint: string }[] = [
+  { key: "evaluation_at", label: "Evaluation", hint: "First moved into screening / interview" },
+  { key: "offer_at", label: "Offer", hint: "Offer released" },
+  { key: "hire_at", label: "Hire", hint: "Offer accepted" },
+  { key: "joined_at", label: "Joined", hint: "Joined the company" },
 ];
 
 const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() : "—");
+const csvDate = (iso: string | null) => (iso ? new Date(iso).toISOString().slice(0, 10) : "");
+const csvCell = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+
+/** CSV of every row in the current list (all pages), one column per stage date. */
+function toCsv(rows: DashboardRow[]): string {
+  const header = ["Candidate", "Email", "Position", "Position opened", "Candidate added", "Stage",
+    ...MILESTONES.map((m) => `${m.label} date`)];
+  const lines = rows.map((r) =>
+    [r.candidate.name || "", r.candidate.email || "", r.job.title, csvDate(r.job.opened_at), csvDate(r.created_at),
+      r.stage_label || r.stage, ...MILESTONES.map((m) => csvDate(r.dates?.[m.key] ?? null))].map(csvCell).join(","),
+  );
+  return [header.join(","), ...lines].join("\n");
+}
 
 /**
  * The complete list behind a Recruitment dashboard tile: candidates across
@@ -67,6 +95,32 @@ export function DashboardList({ group, onClose }: { group: DashboardGroup; onClo
     setLastKey(key);
     setPage(1);
   }
+
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportCsv = async () => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const sort = SORTS[sortIndex]!;
+      const rows: DashboardRow[] = [];
+      for (let p = 1; p <= 50; p++) {
+        const chunk = await listDashboardCandidates({ group, q: debounced || undefined, sort: sort.value, order: sort.order, page: p, pageSize: 100 });
+        rows.push(...chunk.items);
+        if (rows.length >= chunk.total || chunk.items.length === 0) break;
+      }
+      const url = URL.createObjectURL(new Blob([toCsv(rows)], { type: "text/csv;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `fin-ai-${group}-stage-dates-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setExportError(errorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const req = `${key}|${page}`;
   useEffect(() => {
@@ -130,6 +184,15 @@ export function DashboardList({ group, onClose }: { group: DashboardGroup; onClo
           ))}
         </select>
         <button
+          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-[13px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+          disabled={exporting || !total}
+          onClick={exportCsv}
+          type="button"
+        >
+          {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+          Export CSV
+        </button>
+        <button
           aria-label="Close list"
           className="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
           onClick={onClose}
@@ -139,6 +202,11 @@ export function DashboardList({ group, onClose }: { group: DashboardGroup; onClo
         </button>
       </div>
 
+      {exportError ? (
+        <div className="px-3 pt-3">
+          <ErrorBanner message={exportError} />
+        </div>
+      ) : null}
       {error ? (
         <div className="p-3">
           <ErrorBanner message={error} />
@@ -159,16 +227,29 @@ export function DashboardList({ group, onClose }: { group: DashboardGroup; onClo
             <table className="w-full text-left text-[13px]">
               <thead className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
                 <tr>
-                  <th className="px-3 py-2 font-medium">Candidate</th>
                   <th className="px-3 py-2 font-medium">Position</th>
+                  <th className="whitespace-nowrap px-3 py-2 font-medium">Opened</th>
+                  <th className="px-3 py-2 font-medium">Candidate</th>
+                  <th className="whitespace-nowrap px-3 py-2 font-medium">Added</th>
                   <th className="px-3 py-2 font-medium">Stage</th>
+                  {MILESTONES.map((m) => (
+                    <th className="whitespace-nowrap px-3 py-2 font-medium" key={m.key} title={m.hint}>
+                      {m.label} date
+                    </th>
+                  ))}
                   <th className="px-3 py-2 font-medium">Match</th>
-                  <th className="px-3 py-2 font-medium">Added</th>
                 </tr>
               </thead>
               <tbody className={loading ? "opacity-60" : undefined}>
                 {data!.items.map((row) => (
-                  <tr className="border-b border-zinc-100 last:border-0 hover:bg-zinc-50" key={row.id}>
+                  <tr className="border-b border-zinc-100 last:border-0 hover:bg-zinc-50" key={row.id} data-testid="tracking-row">
+                    <td className="px-3 py-2">
+                      <Link className="text-zinc-700 hover:text-blue-700 hover:underline" href={`/recruitment/jobs/${row.job.id}`}>
+                        {row.job.title}
+                      </Link>
+                      {row.job.department ? <div className="text-xs text-zinc-400">{row.job.department}</div> : null}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-zinc-500">{fmtDate(row.job.opened_at)}</td>
                     <td className="px-3 py-2">
                       <Link
                         className="font-medium text-zinc-900 hover:text-blue-700 hover:underline"
@@ -178,19 +259,21 @@ export function DashboardList({ group, onClose }: { group: DashboardGroup; onClo
                       </Link>
                       {row.candidate.email ? <div className="text-xs text-zinc-400">{row.candidate.email}</div> : null}
                     </td>
-                    <td className="px-3 py-2">
-                      <Link className="text-zinc-700 hover:text-blue-700 hover:underline" href={`/recruitment/jobs/${row.job.id}`}>
-                        {row.job.title}
-                      </Link>
-                      {row.job.department ? <div className="text-xs text-zinc-400">{row.job.department}</div> : null}
-                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-zinc-500">{fmtDate(row.created_at)}</td>
                     <td className="px-3 py-2">
                       <StageBadge stage={row.stage} label={row.stage_label} />
                     </td>
+                    {MILESTONES.map((m) => {
+                      const iso = row.dates?.[m.key] ?? null;
+                      return (
+                        <td className={`whitespace-nowrap px-3 py-2 ${iso ? "text-zinc-800" : "text-zinc-300"}`} key={m.key} data-milestone={m.key}>
+                          {fmtDate(iso)}
+                        </td>
+                      );
+                    })}
                     <td className="px-3 py-2">
                       <ScoreCell score={row.scores.match_score} />
                     </td>
-                    <td className="px-3 py-2 text-zinc-500">{fmtDate(row.created_at)}</td>
                   </tr>
                 ))}
               </tbody>

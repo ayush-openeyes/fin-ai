@@ -338,6 +338,28 @@ def test_recruitment_stages_mirror_onto_finai_stages_and_show_their_name(client,
     db.close()
 
 
+def test_stage_events_stamp_the_dashboard_dates_with_ingenium_time(client, bridge_on, db_factory):
+    from datetime import datetime, timezone
+
+    db = db_factory()
+    app = make_linked_application(db, stage=models.STAGE_APPLIED)
+    db.close()
+
+    def at(day):  # Ingenium's version: application updated_at in microseconds
+        return int(datetime(2026, 10, day, 9, 30, tzinfo=timezone.utc).timestamp() * 1_000_000)
+
+    for day, name in ((10, "Initial Screening"), (12, "First Technical Interview"), (15, "Offer Released"),
+                      (16, "On Hold"), (18, "Offer Accepted"), (25, "Joined")):
+        event = stage_event(name)
+        event["data"]["version"] = at(day)
+        assert post(client, event).status_code == 200, name
+    db = db_factory()
+    row = db.get(models.Application, app.id)
+    got = {k: getattr(row, k).date().isoformat() for k in ("evaluation_at", "offer_at", "hire_at", "joined_at")}
+    assert got == {"evaluation_at": "2026-10-10", "offer_at": "2026-10-15", "hire_at": "2026-10-18", "joined_at": "2026-10-25"}
+    db.close()
+
+
 def test_withdrawn_by_candidate_and_unknown_stages(client, bridge_on, db_factory):
     db = db_factory()
     app = make_linked_application(db)

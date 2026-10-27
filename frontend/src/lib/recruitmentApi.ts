@@ -583,8 +583,17 @@ export function listCandidates(jobId: string, q: CandidateQuery = {}, signal?: A
 /** Recruitment dashboard tiles -> the candidate list behind each one. */
 export type DashboardGroup = "all" | "evaluating" | "outcomes" | "joined";
 
+/** First date each milestone was reached (null: not reached / not recorded). */
+export interface StageDates {
+  evaluation_at: string | null;
+  offer_at: string | null;
+  hire_at: string | null;
+  joined_at: string | null;
+}
+
 export interface DashboardRow extends ApplicationRow {
-  job: { id: string; title: string; status: string; department: string | null };
+  job: { id: string; title: string; status: string; department: string | null; opened_at: string | null };
+  dates: StageDates;
 }
 
 export interface DashboardPage {
@@ -595,7 +604,9 @@ export interface DashboardPage {
   items: DashboardRow[];
 }
 
-export type DashboardSort = "created_at" | "name" | "stage" | "match_score" | "ats_score" | "job";
+export type DashboardSort =
+  | "created_at" | "name" | "stage" | "match_score" | "ats_score" | "job"
+  | "opened_at" | "evaluation_at" | "offer_at" | "hire_at" | "joined_at";
 
 /** Every candidate in one dashboard group, across all positions (same scope
  * and counts as the tiles). */

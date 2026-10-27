@@ -18,7 +18,7 @@ import binascii
 import logging
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
@@ -144,6 +144,19 @@ def _version(data: Dict[str, Any]) -> Optional[int]:
         return None
 
 
+def _version_time(data: Dict[str, Any]) -> Optional[datetime]:
+    """When the change happened in Ingenium: `version` is the application's
+    updated_at in microseconds. None (use now) when absent or implausible."""
+    version = _version(data)
+    if not version:
+        return None
+    try:
+        when = datetime.fromtimestamp(version / 1_000_000, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return when if datetime(2020, 1, 1, tzinfo=timezone.utc) < when <= datetime.now(timezone.utc) + timedelta(days=1) else None
+
+
 def _is_stale(link: Optional[IngeniumLink], version: Optional[int]) -> bool:
     """An event older than what this link already applied. Events without a
     version (older senders) are never treated as stale."""
@@ -258,6 +271,7 @@ def mirror_stage(db: Session, org_id: int, data: Dict[str, Any], event_id: str) 
         link.last_version = version
     previous_label = app.ingenium_stage
     app.ingenium_stage = ingenium_stage
+    rs.record_milestones(app, _version_time(data), ingenium_stage=ingenium_stage)
     if on_hold or app.stage == target or contract.FINAI_TO_INGENIUM_STAGE.get(app.stage) == ingenium_stage:
         # Same Fin AI stage (e.g. Recruiter Shortlisted -> Candidate Contacted
         # are both SHORTLISTED), or a pause: only the name shown changes.
@@ -365,6 +379,7 @@ def mirror_application(db: Session, org_id: int, data: Dict[str, Any], event_id:
             ingenium_stage=_clean(data.get("stage"), 64),
             analysis_status=rs.ANALYSIS_NOT_REQUESTED,
         )
+        rs.record_milestones(app, _version_time(data), ingenium_stage=_clean(data.get("stage"), 64))
         db.add(app)
         db.flush()
         rs.record_activity(

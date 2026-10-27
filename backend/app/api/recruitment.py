@@ -154,6 +154,8 @@ def _application_out(app: Application, cand: Candidate, user: User) -> Dict[str,
         "recommendation": app.recommendation if match["value"] is not None else None,
         "analysis_status": app.analysis_status, "analysis_error": app.analysis_error,
         "created_at": _iso(app.created_at),
+        # First date each milestone was reached (None: not reached / not recorded).
+        "dates": {name: _iso(getattr(app, name)) for name in rs.MILESTONES},
     }
 
 
@@ -525,7 +527,10 @@ def list_candidates(
 def list_all_candidates(
     group: str = Query("all", pattern="^(all|evaluating|outcomes|joined)$"),
     q: Optional[str] = Query(None, max_length=100),
-    sort: str = Query("created_at", pattern="^(created_at|name|stage|match_score|ats_score|job)$"),
+    sort: str = Query(
+        "created_at",
+        pattern="^(created_at|name|stage|match_score|ats_score|job|opened_at|evaluation_at|offer_at|hire_at|joined_at)$",
+    ),
     order: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=rs.MAX_PAGE_SIZE),
@@ -543,7 +548,8 @@ def list_all_candidates(
         "total": total, "page": page, "page_size": page_size, "group": group,
         "items": [
             {**_application_out(app, cand, user),
-             "job": {"id": role.id, "title": role.title, "status": role.status, "department": role.department}}
+             "job": {"id": role.id, "title": role.title, "status": role.status, "department": role.department,
+                     "opened_at": _iso(role.created_at)}}
             for app, cand, role in rows
         ],
     }

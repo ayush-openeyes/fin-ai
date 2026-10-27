@@ -787,6 +787,13 @@ class Application(Base):
     # applications. Display only: `stage` above stays the Fin AI stage that
     # every count and rule uses.
     ingenium_stage = Column(String, nullable=True)
+    # First time this application reached each tracked milestone (the
+    # dashboard's date columns). Set once, never moved later; NULL = not
+    # reached, or reached before dates were recorded.
+    evaluation_at = Column(DateTime(timezone=True), nullable=True)  # Screening .. Interview
+    offer_at = Column(DateTime(timezone=True), nullable=True)
+    hire_at = Column(DateTime(timezone=True), nullable=True)        # offer accepted
+    joined_at = Column(DateTime(timezone=True), nullable=True)
 
     # ── AI-derived, all nullable: null means "not computed", never zero ──
     ats_score = Column(Integer, nullable=True)           # resume quality, independent of any JD
