@@ -42,3 +42,13 @@ export function saveStoredSession(session: StoredSession) {
 export function clearStoredSession() {
   window.localStorage.removeItem(STORAGE_KEY);
 }
+
+/** Fired when the backend refuses the stored session (401), so AuthContext
+ * can drop it and sign in again instead of every request failing. */
+export const AUTH_EXPIRED_EVENT = "agenticflow:auth-expired";
+
+export function reportAuthExpired() {
+  if (typeof window === "undefined" || !loadStoredSession()) return;
+  clearStoredSession();
+  window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+}

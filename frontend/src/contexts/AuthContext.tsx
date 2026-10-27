@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import {
+  AUTH_EXPIRED_EVENT,
   clearStoredSession,
   loadStoredSession,
   saveStoredSession,
@@ -36,6 +37,23 @@ export const AUTH_GATE_ENABLED = process.env.NEXT_PUBLIC_AUTH_GATE_ENABLED !== "
 export const KEYCLOAK_ENABLED = process.env.NEXT_PUBLIC_KEYCLOAK_ENABLED === "true";
 
 const GSI_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
+
+// When the backend refuses a stored session we sign in again automatically,
+// but only once in this window: a session refused right after sign-in means
+// something other than expiry is wrong, and looping through SSO would hide it.
+const REAUTH_KEY = "agenticflow:reauth-at";
+const REAUTH_WINDOW_MS = 2 * 60 * 1000;
+const SESSION_REFUSED_MESSAGE =
+  "Fin AI could not accept your sign-in. Please sign in again, or ask an admin to check your Fin AI access.";
+
+function recentlyReauthenticated(): boolean {
+  try {
+    const at = Number(window.sessionStorage.getItem(REAUTH_KEY) || 0);
+    return Date.now() - at < REAUTH_WINDOW_MS;
+  } catch {
+    return false;
+  }
+}
 
 export type AuthStatus = "loading" | "signed-out" | "signed-in" | "error";
 
@@ -129,6 +147,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(stored.user);
       setUniqueUserCount(stored.uniqueUserCount);
       setStatus("signed-in");
+      // The stored token may no longer be accepted (expired, or issued for a
+      // different account). Check it once; on 401 drop it so the gate signs
+      // in again rather than leaving every request on the page failing.
+      fetch(`${API_URL}/api/v1/recruitment/me`, { headers: { Authorization: `Bearer ${stored.accessToken}` } })
+        .then((res) => {
+          if (res.status === 401) window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+        })
+        .catch(() => {}); // offline / server down: keep the session, nothing to decide
       fetch(`${API_URL}/api/v1/auth/stats`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
@@ -155,6 +181,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
   }, [handleCredentialResponse, notConfigured]);
 
+  useEffect(() => {
+    const onExpired = () => {
+      clearStoredSession();
+      setUser(null);
+      setUniqueUserCount(null);
+      if (recentlyReauthenticated()) {
+        setErrorMessage(SESSION_REFUSED_MESSAGE);
+      }
+      setStatus("signed-out");
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired);
+  }, []);
+
   const signOut = useCallback(() => {
     window.google?.accounts.id.disableAutoSelect();
     clearStoredSession();
@@ -167,6 +207,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signInWithKeycloak = useCallback((returnTo?: string) => {
+    try {
+      window.sessionStorage.setItem(REAUTH_KEY, String(Date.now()));
+    } catch {}
     const params = new URLSearchParams({ return_to: returnTo || "/" });
     window.location.assign(`${API_URL}/api/v1/auth/kc/start?${params}`);
   }, []);

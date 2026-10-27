@@ -6,7 +6,7 @@
  * errors are turned into sentences an HR user can act on rather than status
  * codes. */
 
-import { getAuthHeaders } from "@/lib/auth";
+import { getAuthHeaders, reportAuthExpired } from "@/lib/auth";
 import { getApiBaseUrl } from "@/lib/apiConfig";
 
 export function getBase(): string {
@@ -533,6 +533,7 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQU
         ...init.headers,
       },
     });
+    if (res.status === 401) reportAuthExpired(); // stored session refused: sign in again
     if (!res.ok) throw await parseError(res);
     return (await res.json()) as T;
   } finally {
@@ -842,6 +843,7 @@ export function uploadResumes(
  * fetch it as a blob and open that. */
 export async function openResume(candidateId: string): Promise<void> {
   const res = await fetch(`${getBase()}/candidates/${candidateId}/resume`, { headers: getAuthHeaders() });
+  if (res.status === 401) reportAuthExpired();
   if (!res.ok) throw await parseError(res);
   const url = URL.createObjectURL(await res.blob());
   window.open(url, "_blank", "noopener");
@@ -853,6 +855,7 @@ export async function seedDemoPipeline(): Promise<{ message: string; jobs_count:
     method: "POST",
     headers: { Accept: "application/json", ...getAuthHeaders() },
   });
+  if (res.status === 401) reportAuthExpired();
   if (!res.ok) throw await parseError(res);
   return res.json();
 }

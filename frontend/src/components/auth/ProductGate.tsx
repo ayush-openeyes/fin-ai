@@ -36,13 +36,32 @@ export default function ProductGate({ children }: { children: React.ReactNode })
   // failed attempt lands on /auth/callback (outside this gate), so this
   // cannot loop.
   useEffect(() => {
-    if (KEYCLOAK_ENABLED && !open && status === "signed-out") {
+    // Not after a refused session we just tried to renew (errorMessage set):
+    // that would loop through SSO. The user gets a button instead.
+    if (KEYCLOAK_ENABLED && !open && status === "signed-out" && !errorMessage) {
       signInWithKeycloak(pathname || "/");
     }
-  }, [open, status, pathname, signInWithKeycloak]);
+  }, [open, status, pathname, signInWithKeycloak, errorMessage]);
 
   if (open) {
     return <>{children}</>;
+  }
+
+  if (KEYCLOAK_ENABLED && errorMessage) {
+    return (
+      <div className="min-h-screen bg-zinc-50 flex items-center justify-center px-6 py-20">
+        <div className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white px-8 py-10 text-center shadow-sm">
+          <p className="mb-6 text-sm text-zinc-600" data-testid="session-refused">{errorMessage}</p>
+          <button
+            type="button"
+            onClick={() => signInWithKeycloak(pathname || "/")}
+            className="rounded-xl bg-zinc-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-zinc-800"
+          >
+            Sign in again
+          </button>
+        </div>
+      </div>
+    );
   }
 
   if (KEYCLOAK_ENABLED) {
