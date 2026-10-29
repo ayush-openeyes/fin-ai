@@ -159,8 +159,13 @@ export default function PositionsPage() {
   const [dept, setDept] = useState("all");
   const [stage, setStage] = useState("all");
   // The tile whose complete candidate list is open under the tiles (null = none).
+  // One tile is selected at a time: opening a candidate list drops the Open
+  // positions filter, and the positions table gives way to the list.
   const [listGroup, setListGroup] = useState<DashboardGroup | null>(null);
-  const toggleList = (group: DashboardGroup) => setListGroup((g) => (g === group ? null : group));
+  const toggleList = (group: DashboardGroup) => {
+    setStatus("all");
+    setListGroup((g) => (g === group ? null : group));
+  };
   const [pendingDelete, setPendingDelete] = useState<Job | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -350,8 +355,8 @@ export default function PositionsPage() {
       {/* ── Complete list behind the selected tile ── */}
       {listGroup ? <DashboardList group={listGroup} onClose={() => setListGroup(null)} /> : null}
 
-      {/* ── Positions table ── */}
-      <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white">
+      {/* ── Positions table (hidden, not unmounted, while a candidate list is open) ── */}
+      <div className={cn("overflow-hidden rounded-lg border border-zinc-200 bg-white", listGroup && "hidden")}>
         {/* Toolbar */}
         <div className="flex flex-col gap-2 border-b border-zinc-200 p-3 lg:flex-row lg:items-center">
           <div className="relative flex-1">
