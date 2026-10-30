@@ -18,6 +18,7 @@ import InterviewReport from "./InterviewReport";
 import { getLlmopsHeaders } from "@/lib/llmopsIdentity";
 import { getAuthHeaders } from "@/lib/auth";
 import { getApiBaseUrl } from "@/lib/apiConfig";
+import { RecordingUploader } from "@/lib/recordingUpload";
 
 const API_URL = getApiBaseUrl();
 const INTERVIEWER_NAME = "Ayush";
@@ -223,6 +224,17 @@ export default function InterviewRoom({
   const screenRecorderRef = useRef<MediaRecorder | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const screenChunksRef = useRef<Blob[]>([]);
+
+  // Invited interviews (a sessionId) are recorded — camera + mic and the
+  // shared screen — and saved on our server for the hiring team. Agreeing is
+  // required to start; the files are uploaded in 10 s chunks as they are made
+  // (lib/recordingUpload.ts) and kept for 180 days.
+  const [recordingConsent, setRecordingConsent] = useState(false);
+  const cameraUploaderRef = useRef<RecordingUploader | null>(null);
+  const screenUploaderRef = useRef<RecordingUploader | null>(null);
+  // Whether the screen recording now stopping ended normally (complete) or
+  // because the candidate left early (incomplete).
+  const screenCompleteRef = useRef(true);
 
   // AI screen check: while the screen is shared, a frame every 10 s is
   // checked server-side for signs of cheating (hooks/useScreenCheck.ts).
@@ -743,26 +755,34 @@ export default function InterviewRoom({
   /** Opt-in screen recording — a separate getDisplayMedia() stream alongside
    * the webcam/mic ones, following useProctoring.ts's pattern: its own
    * try/catch, non-fatal if declined or unsupported so the interview itself
-   * is never blocked by it. Recorded chunks stay in memory only; nothing is
-   * ever sent to the backend. */
-  const startScreenRecording = useCallback(async () => {
+   * is never blocked by it. For an invited interview the recording is
+   * uploaded to our server as it is made; otherwise (a local demo) the chunks
+   * stay in memory for "Save last recording". Returns whether it started. */
+  const startScreenRecording = useCallback(async (): Promise<boolean> => {
     setScreenRecordingError(null);
     if (!navigator.mediaDevices?.getDisplayMedia) {
       setScreenRecordingError("Screen recording isn't supported in this browser.");
-      return;
+      return false;
     }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       screenStreamRef.current = stream;
       screenChunksRef.current = [];
 
-      const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+      const uploader = sessionId ? new RecordingUploader(sessionId, "screen", "video/webm") : null;
+      screenUploaderRef.current = uploader;
+      screenCompleteRef.current = true;
+      // ~0.8 Mbit/s keeps a 30-minute screen recording around 180 MB.
+      const recorder = new MediaRecorder(stream, { mimeType: "video/webm", videoBitsPerSecond: 800_000 });
       screenRecorderRef.current = recorder;
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) screenChunksRef.current.push(e.data);
+        if (e.data.size === 0) return;
+        if (uploader) uploader.push(e.data);
+        else screenChunksRef.current.push(e.data);
       };
       recorder.onstop = () => {
-        setScreenRecordingBlob(new Blob(screenChunksRef.current, { type: "video/webm" }));
+        if (uploader) void uploader.finish(screenCompleteRef.current);
+        else setScreenRecordingBlob(new Blob(screenChunksRef.current, { type: "video/webm" }));
         setIsRecordingScreen(false);
       };
       // The candidate can stop sharing from the browser's own "Stop sharing"
@@ -774,17 +794,22 @@ export default function InterviewRoom({
         }
       });
 
-      recorder.start();
+      recorder.start(uploader ? 10_000 : undefined);
       setIsRecordingScreen(true);
+      return true;
     } catch (err) {
       console.error("Screen recording failed to start", err);
+      const denied = err instanceof DOMException && err.name === "NotAllowedError";
       setScreenRecordingError(
-        err instanceof DOMException && err.name === "NotAllowedError"
-          ? "Screen-share permission was denied — continuing without a recording."
-          : "Could not start screen recording — continuing without one.",
+        sessionId
+          ? "Screen sharing is required for this interview — click Start Interview again and choose a screen to share."
+          : denied
+            ? "Screen-share permission was denied — continuing without a recording."
+            : "Could not start screen recording — continuing without one.",
       );
+      return false;
     }
-  }, []);
+  }, [sessionId]);
 
   const stopScreenRecording = useCallback(() => {
     stopScreenCheck();
@@ -836,19 +861,29 @@ export default function InterviewRoom({
       ) || "video/webm";
       avMimeTypeRef.current = mimeType;
 
-      const recorder = new MediaRecorder(stream, { mimeType });
+      // Saved on our server for the hiring team (every invited interview);
+      // kept in memory too only for the optional behavioral analysis upload.
+      const uploader = sessionId ? new RecordingUploader(sessionId, "camera", mimeType) : null;
+      cameraUploaderRef.current = uploader;
+      const keepForAnalysis = behavioralRecordingConsent;
+      const recorder = new MediaRecorder(stream, {
+        mimeType,
+        videoBitsPerSecond: 500_000,
+        audioBitsPerSecond: 64_000,
+      });
       avRecorderRef.current = recorder;
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) avChunksRef.current.push(e.data);
+        if (e.data.size === 0) return;
+        uploader?.push(e.data);
+        if (keepForAnalysis) avChunksRef.current.push(e.data);
       };
-      // 2s timeslices: without one, some browsers only fire ondataavailable
-      // on stop(), so a tab crash mid-interview would lose the entire
-      // recording instead of just the last couple of seconds.
-      recorder.start(2000);
+      // 10 s timeslices: each one is uploaded as it arrives, so a tab crash
+      // mid-interview loses seconds, not the recording.
+      recorder.start(10_000);
     } catch (err) {
       console.warn("[Behavioral recording] could not start", err);
     }
-  }, []);
+  }, [sessionId, behavioralRecordingConsent]);
 
   /** Stops the recorder, waits for the final chunk, and uploads the whole
    * interview recording for OCEAN-AI analysis. Fire-and-forget with respect
@@ -876,6 +911,7 @@ export default function InterviewRoom({
     await stopped;
     stream?.getTracks().forEach((t) => t.stop());
     avStreamRef.current = null;
+    void cameraUploaderRef.current?.finish(true);
 
     if (avChunksRef.current.length === 0) return;
 
@@ -976,12 +1012,22 @@ export default function InterviewRoom({
     speakerConsentRef.current = monitorVoice;
     setVoiceCheck(monitorVoice ? { ...INITIAL_VOICE_CHECK, status: "starting" } : INITIAL_VOICE_CHECK);
     await startProctoring();
-    if (screenRecordingEnabled) {
+    if (sessionId) {
+      // Invited interview: the screen is recorded and shared for the AI
+      // check. Required wherever the browser can share a screen (phones
+      // cannot; they go ahead with the camera recording only).
+      const shared = await startScreenRecording();
+      const canShareScreen = typeof navigator.mediaDevices?.getDisplayMedia === "function";
+      if (!shared && canShareScreen) {
+        stopProctoring();
+        setPhase("setup");
+        return;
+      }
+      if (shared) void startScreenCheck();
+      await startBehavioralRecording();
+    } else if (screenRecordingEnabled) {
       await startScreenRecording();
-      // Only runs for a real invite session with an active share; never blocks.
-      void startScreenCheck();
     }
-    if (behavioralRecordingConsent && sessionId) await startBehavioralRecording();
     if (monitorVoice) await startSpeakerCapture();
     try {
       const formData = new FormData();
@@ -1018,8 +1064,8 @@ export default function InterviewRoom({
       setPhase("error");
     }
   }, [
-    resumeFile, resumeOnFile, roleTitle, jdText, sessionId, startProctoring, addTurn, speak, getPlayer,
-    screenRecordingEnabled, startScreenRecording, startScreenCheck, behavioralRecordingConsent,
+    resumeFile, resumeOnFile, roleTitle, jdText, sessionId, startProctoring, stopProctoring, addTurn, speak,
+    getPlayer, screenRecordingEnabled, startScreenRecording, startScreenCheck,
     startBehavioralRecording, speakerMonitorConsent, startSpeakerCapture,
   ]);
 
@@ -1107,6 +1153,7 @@ export default function InterviewRoom({
   const stopEverything = useCallback(() => {
     stopProctoring();
     stopVadLoop();
+    screenCompleteRef.current = false;
     stopScreenRecording();
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.onstop = null;
@@ -1114,9 +1161,11 @@ export default function InterviewRoom({
     }
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
     // Abandoned interview (Exit, not End & Get Report) — nothing worth
-    // analyzing, so the behavioral recording is just discarded, not uploaded.
+    // analyzing, so no behavioral analysis upload; what was already saved on
+    // the server is kept and marked incomplete.
     if (avRecorderRef.current && avRecorderRef.current.state !== "inactive") {
-      avRecorderRef.current.onstop = null;
+      const uploader = cameraUploaderRef.current;
+      avRecorderRef.current.onstop = () => void uploader?.finish(false);
       avRecorderRef.current.stop();
     }
     avStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1137,6 +1186,7 @@ export default function InterviewRoom({
     interruptSpeech();
     stopProctoring();
     stopVadLoop();
+    screenCompleteRef.current = true;
     stopScreenRecording();
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.onstop = null;
@@ -1264,7 +1314,9 @@ export default function InterviewRoom({
 
   const isLive = proctoring.status === "live";
   const canEditSetup = phase === "setup";
-  const canStart = Boolean(roleTitle.trim() && (resumeFile || (resumeOnFile && sessionId)));
+  const canStart = Boolean(
+    roleTitle.trim() && (resumeFile || (resumeOnFile && sessionId)) && (!sessionId || recordingConsent),
+  );
   const candidateTurnsSoFar = transcript.filter((t) => t.role === "candidate").length;
 
   if (canEditSetup) {
@@ -1392,17 +1444,43 @@ export default function InterviewRoom({
           <p className="text-xs text-zinc-400">
             Your camera and microphone will be used for a live, proctored interview once you start.
           </p>
-          <label className="flex items-center gap-2 text-xs font-medium text-zinc-600 cursor-pointer w-fit">
-            <input
-              type="checkbox"
-              checked={screenRecordingEnabled}
-              onChange={(e) => setScreenRecordingEnabled(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-600 focus:ring-blue-400"
-            />
-            <ScreenShare className="w-3.5 h-3.5 text-zinc-400" />
-            Share my screen during the interview (optional — the recording stays on your device; for an invited
-            interview, a snapshot every 10 seconds is checked by AI for integrity, e.g. AI tools or copied answers)
-          </label>
+          {sessionId ? (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3">
+              <label className="flex items-start gap-2 text-xs font-medium text-zinc-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={recordingConsent}
+                  onChange={(e) => setRecordingConsent(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-zinc-300 text-blue-600 focus:ring-blue-400"
+                />
+                <span className="flex items-start gap-1.5">
+                  <ScreenShare className="w-3.5 h-3.5 text-blue-500 mt-0.5 shrink-0" />
+                  <span>
+                    <span className="block font-semibold text-zinc-700">
+                      I agree that this interview is recorded (required)
+                    </span>
+                    <span className="block text-[11px] font-normal text-zinc-500 mt-0.5">
+                      Your camera, microphone and shared screen are recorded for the whole interview and stored
+                      securely by OpenEyes for the hiring team to review. Recordings are kept for 180 days and then
+                      deleted. You will be asked to share your screen when you start; a snapshot every 10 seconds is
+                      also checked by AI for integrity (e.g. AI tools or copied answers).
+                    </span>
+                  </span>
+                </span>
+              </label>
+            </div>
+          ) : (
+            <label className="flex items-center gap-2 text-xs font-medium text-zinc-600 cursor-pointer w-fit">
+              <input
+                type="checkbox"
+                checked={screenRecordingEnabled}
+                onChange={(e) => setScreenRecordingEnabled(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-600 focus:ring-blue-400"
+              />
+              <ScreenShare className="w-3.5 h-3.5 text-zinc-400" />
+              Share my screen during the interview (optional — the recording stays on your device)
+            </label>
+          )}
           {screenRecordingError && <span className="text-[11px] text-amber-600">{screenRecordingError}</span>}
           {screenRecordingBlob && (
             <button
@@ -1428,7 +1506,7 @@ export default function InterviewRoom({
                       Allow AI-based behavioral/personality analysis (optional)
                     </span>
                     <span className="block text-[11px] font-normal text-zinc-500 mt-0.5">
-                      Records your camera + microphone for the full interview and analyzes it with
+                      Analyzes your camera + microphone recording with
                       OCEAN-AI to produce supplementary behavioral signals (openness, conscientiousness,
                       extraversion, agreeableness, non-neuroticism) for the hiring team. This is never
                       used to automatically reject or hire you, and is only visible to authorized HR

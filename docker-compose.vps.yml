@@ -67,6 +67,8 @@ services:
       - backend_uploads:/app/uploads
       - backend_data:/app/data
       - backend_hf_cache:/app/.cache/huggingface
+      # Interview recordings as plain files on this server (kept 180 days).
+      - /srv/finai-recordings:/app/recordings
     mem_limit: 6g
     depends_on:
       redis:

@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { HIRING_EDITS_IN_FINAI } from "@/app/(products)/recruitment/_components/ownership";
 import AudioIntegrity from "@/app/(products)/screening-agent/_components/AudioIntegrity";
 import ScreenIntegrity from "@/app/(products)/screening-agent/_components/ScreenIntegrity";
+import InterviewRecordings from "@/app/(products)/screening-agent/_components/InterviewRecordings";
 import BehavioralAnalysis from "@/app/(products)/screening-agent/_components/BehavioralAnalysis";
 import { EmptyNote, InfoRow, Panel, StatusDot, Tag, btnPrimary, btnSecondary, inputCls, labelCls, type Tone } from "./_ui";
 
@@ -469,6 +470,7 @@ function ReportView({ report }: { report: InterviewReport }) {
       {interview.mode === "ai_screening" && interview.screening_session_id && (
         <>
           <AudioIntegrity sessionId={interview.screening_session_id} />
+          <InterviewRecordings sessionId={interview.screening_session_id} />
           <ScreenIntegrity sessionId={interview.screening_session_id} />
           <BehavioralAnalysis sessionId={interview.screening_session_id} />
         </>
@@ -619,7 +621,10 @@ export function InterviewsTab({ data, onReload }: { data: Application360; onRelo
           row above, so its AI screen check is shown here. */}
       {data.screening?.session_id &&
         !interviews.some((iv) => iv.screening_session_id === data.screening?.session_id) && (
-          <ScreenIntegrity sessionId={data.screening.session_id} />
+          <>
+            <InterviewRecordings sessionId={data.screening.session_id} />
+            <ScreenIntegrity sessionId={data.screening.session_id} />
+          </>
         )}
     </div>
   );

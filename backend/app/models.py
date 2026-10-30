@@ -204,6 +204,34 @@ class ScreeningResult(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class InterviewRecording(Base):
+    """One recording of an invited AI interview: the candidate's camera + mic
+    ("camera") or their shared screen ("screen"). Uploaded in order, chunk by
+    chunk, while the interview runs (api/recordings.py), so a closed tab loses
+    seconds, not the interview. The file is a plain file on this server under
+    settings.RECORDINGS_DIR; HR plays it from the interview report.
+
+    status: recording -> complete (finished normally) | incomplete (the
+    interview was left without finishing) | expired (deleted after the
+    retention period; the row stays as the record that it existed).
+    consent_at: when the candidate agreed to recording (required to start)."""
+
+    __tablename__ = "interview_recordings"
+    __table_args__ = (UniqueConstraint("session_id", "kind", name="uq_interview_recording_session_kind"),)
+
+    id = Column(String, primary_key=True, index=True)
+    session_id = Column(String, ForeignKey("screening_sessions.id"), nullable=False, index=True)
+    kind = Column(String, nullable=False)  # "camera" | "screen"
+    path = Column(String, nullable=True)  # null once expired
+    mime_type = Column(String, nullable=False, default="video/webm")
+    size_bytes = Column(Integer, nullable=False, default=0, server_default="0")
+    next_seq = Column(Integer, nullable=False, default=0, server_default="0")
+    status = Column(String, nullable=False, default="recording", server_default="recording", index=True)
+    consent_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
 class InterviewBehavioralAnalysis(Base):
     """OCEAN-AI (aimclub/OCEANAI) personality/behavioral-signal analysis of a
     candidate's AAI-interview recording. One row per session, re-run in

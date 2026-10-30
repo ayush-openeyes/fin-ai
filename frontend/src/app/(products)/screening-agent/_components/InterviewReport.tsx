@@ -5,6 +5,7 @@ import type { EvaluationResult } from "./types";
 import FeedbackButtons from "@/components/FeedbackButtons";
 import AudioIntegrity from "./AudioIntegrity";
 import ScreenIntegrity from "./ScreenIntegrity";
+import InterviewRecordings from "./InterviewRecordings";
 import BehavioralAnalysis from "./BehavioralAnalysis";
 
 const RECOMMENDATION_STYLES: Record<string, { bg: string; text: string }> = {
@@ -192,6 +193,7 @@ export default function InterviewReport({
       )}
 
       <AudioIntegrity sessionId={sessionId} />
+      <InterviewRecordings sessionId={sessionId} />
       <ScreenIntegrity sessionId={sessionId} />
       <BehavioralAnalysis sessionId={sessionId} />
     </div>

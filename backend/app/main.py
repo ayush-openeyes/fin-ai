@@ -7,7 +7,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 import os
 from .config import settings
-from .api import upload, query, rules, audio, fraud, interview, auth, telephonic, hiring, screening, orchestrator, mcp, observability, google_oauth, agent, whatsapp, voice, outcomes, feedback, evals, health, recruitment, recruitment_analytics
+from .api import upload, query, rules, audio, fraud, interview, auth, telephonic, hiring, screening, orchestrator, mcp, observability, google_oauth, agent, whatsapp, voice, outcomes, feedback, evals, health, recruitment, recruitment_analytics, recordings
 from .api.deps import get_current_user
 from .database import engine
 from .rate_limit import limiter
@@ -39,6 +39,29 @@ async def _online_eval_loop():
         except Exception as e:
             logger.warning("[OnlineEval Loop] Iteration failed: %s", e)
         await asyncio.sleep(settings.ONLINE_EVAL_INTERVAL_SECONDS)
+
+
+async def _recording_retention_loop():
+    """Once a day, delete interview recordings past their retention period
+    (services/recordings.py). Errors are logged, never fatal."""
+    from .database import SessionLocal
+    from .services.recordings import purge_expired
+
+    def _once() -> int:
+        db = SessionLocal()
+        try:
+            return purge_expired(db)
+        finally:
+            db.close()
+
+    while True:
+        try:
+            removed = await asyncio.to_thread(_once)
+            if removed:
+                logger.info("[Recordings] Deleted %d recording(s) past retention.", removed)
+        except Exception as e:
+            logger.warning("[Recordings] Retention clean-up failed: %s", e)
+        await asyncio.sleep(24 * 3600)
 
 
 @asynccontextmanager
@@ -234,6 +257,9 @@ async def lifespan(app: FastAPI):
         online_eval_task = asyncio.create_task(_online_eval_loop())
         print("[Lifespan Startup] Online eval background loop started.")
 
+    # 7b. Interview recordings: daily retention clean-up.
+    recording_retention_task = asyncio.create_task(_recording_retention_loop())
+
     # 8. Ingenium bridge relay — only when fully configured; a failure to
     # start it never blocks the app (same fail-open rule as every step above).
     ingenium_relay = None
@@ -248,6 +274,8 @@ async def lifespan(app: FastAPI):
 
     if ingenium_relay is not None:
         ingenium_relay.stop()
+
+    recording_retention_task.cancel()
 
     if online_eval_task is not None:
         online_eval_task.cancel()
@@ -342,6 +370,7 @@ app.include_router(rules.router, prefix="/api/v1", dependencies=_auth_guard)
 app.include_router(audio.router, prefix="/api/v1")
 app.include_router(fraud.router, prefix="/api/v1")
 app.include_router(interview.router, prefix="/api/v1")
+app.include_router(recordings.router, prefix="/api/v1")
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(telephonic.router, prefix="/api/v1", dependencies=_auth_guard)
 app.include_router(hiring.router, prefix="/api/v1", dependencies=_auth_guard)

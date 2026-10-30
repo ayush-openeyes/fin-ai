@@ -307,6 +307,15 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str = ""
     JWT_EXPIRE_DAYS: int = 7
 
+    # Interview recordings (camera + mic, and shared screen) for invited AI
+    # interviews, saved on this server for HR review. RECORDINGS_DIR is a
+    # bind-mounted host folder (/srv/finai-recordings) so the files are plain
+    # files on the server, outside Docker's volumes; files older than
+    # RECORDINGS_RETENTION_DAYS are deleted by the daily clean-up.
+    RECORDINGS_DIR: str = "/app/recordings"
+    RECORDINGS_RETENTION_DAYS: int = 180
+    RECORDINGS_MAX_BYTES: int = 1024 * 1024 * 1024  # per file (~1 GB)
+
     # Fraud detection pipeline
     FRAUD_ELA_THRESHOLD: float = 35.0
     # Empty by default so pytesseract resolves `tesseract` from PATH, which is
