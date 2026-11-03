@@ -160,3 +160,33 @@ def test_retention_deletes_old_files_and_keeps_the_record(client, db_factory):
     [listed] = c.get(f"/api/v1/interview/{old.id}/recordings").json()["recordings"]
     assert listed["status"] == "expired" and listed["url"] is None
     assert chunk(c, old.id, "camera", 1, b"more").status_code == 410
+
+
+def test_no_recording_after_the_interview_ends_or_past_the_maximum(client, db_factory, monkeypatch):
+    """A tab left open after the interview must not keep recording."""
+    c, _ = client
+    db = db_factory()
+    s = make_session(db)
+    assert chunk(c, s.id, "camera", 0, b"a").status_code == 200
+
+    session = db.get(models.ScreeningSession, s.id)
+    session.status = "completed"
+    session.completed_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    db.commit()
+    assert chunk(c, s.id, "camera", 1, b"b").status_code == 200  # within the grace period
+
+    session.completed_at = datetime.now(timezone.utc) - timedelta(minutes=10)
+    db.commit()
+    late = chunk(c, s.id, "camera", 2, b"c")
+    assert late.status_code == 409
+    row = db_factory().query(models.InterviewRecording).filter_by(session_id=s.id, kind="camera").one()
+    assert row.status == "complete" and row.size_bytes == 2  # closed, nothing more appended
+
+    # A recording that has run past the maximum is closed even mid-interview.
+    other = make_session(db_factory())
+    assert chunk(c, other.id, "screen", 0, b"x").status_code == 200
+    rdb = db_factory()
+    rec_row = rdb.query(models.InterviewRecording).filter_by(session_id=other.id).one()
+    rec_row.created_at = datetime.now(timezone.utc) - timedelta(minutes=121)
+    rdb.commit()
+    assert chunk(c, other.id, "screen", 1, b"y").status_code == 409

@@ -315,6 +315,11 @@ class Settings(BaseSettings):
     RECORDINGS_DIR: str = "/app/recordings"
     RECORDINGS_RETENTION_DAYS: int = 180
     RECORDINGS_MAX_BYTES: int = 1024 * 1024 * 1024  # per file (~1 GB)
+    # Chunks are refused once the interview has been completed for this long,
+    # and once a recording has run this long — so a tab left open after the
+    # interview can never keep recording.
+    RECORDINGS_GRACE_SECONDS: int = 120
+    RECORDINGS_MAX_MINUTES: int = 120
 
     # Fraud detection pipeline
     FRAUD_ELA_THRESHOLD: float = 35.0

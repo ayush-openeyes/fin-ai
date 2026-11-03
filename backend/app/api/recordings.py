@@ -42,6 +42,24 @@ def _row(db: Session, session_id: str, kind: str) -> models.InterviewRecording |
     )
 
 
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _recording_closed(session: models.ScreeningSession, row: models.InterviewRecording) -> bool:
+    """True once the interview was completed more than the grace period ago,
+    or the recording has run past the maximum length."""
+    now = datetime.now(timezone.utc)
+    completed = _aware(session.completed_at)
+    if session.status == "completed" and completed is not None:
+        if (now - completed).total_seconds() > settings.RECORDINGS_GRACE_SECONDS:
+            return True
+    started = _aware(row.created_at)
+    return started is not None and (now - started).total_seconds() > settings.RECORDINGS_MAX_MINUTES * 60
+
+
 @router.post("/interview/{session_id}/recordings/{kind}/chunk")
 @limiter.limit("120/minute")
 async def upload_chunk(
@@ -80,6 +98,12 @@ async def upload_chunk(
         db.flush()
     if row.status == "expired" or not row.path:
         raise HTTPException(status_code=410, detail="This recording has expired.")
+    if _recording_closed(session, row):
+        if row.status == "recording":
+            row.status = "complete"
+            row.completed_at = row.completed_at or datetime.now(timezone.utc)
+            db.commit()
+        raise HTTPException(status_code=409, detail="This interview has ended; the recording is closed.")
     if seq < row.next_seq:
         return {"status": "duplicate", "next_seq": row.next_seq}
     if seq > row.next_seq:

@@ -991,6 +991,15 @@ export default function InterviewRoom({
     if (phase === "complete") stopSpeakerCapture();
   }, [phase, stopSpeakerCapture]);
 
+  // However the interview ends — the candidate's "End", or the interviewer
+  // finishing on its own — the camera recording stops with it. Without this,
+  // an interview that ended by itself kept the camera on and recording for
+  // as long as the tab stayed open. Safe to run twice: a stopped recorder is
+  // left alone.
+  useEffect(() => {
+    if (phase === "complete" || phase === "error") void stopBehavioralRecordingAndUpload();
+  }, [phase, stopBehavioralRecordingAndUpload]);
+
   const startInterview = useCallback(async () => {
     if (!(resumeFile || (resumeOnFile && sessionId)) || !roleTitle.trim()) return;
     // Still inside the Start click's user gesture: browsers only let audio
