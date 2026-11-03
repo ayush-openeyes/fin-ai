@@ -2,12 +2,14 @@
 
 import { useState } from "react";
 import {
-  Bot, CalendarDays, Check, ChevronDown, ChevronRight, Copy, ExternalLink, Loader2, Phone, Plus, Users, Video,
+  Bot, CalendarDays, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, Loader2, Phone, Plus, Users,
+  Video,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { useToast } from "@/components/ui/toast";
 import { copyText } from "@/lib/clipboard";
+import { downloadTranscript, transcriptFilename, transcriptText } from "@/lib/transcript";
 import {
   errorMessage, getInterviewReport, scheduleInterview,
   type Application360, type InterviewInfo, type InterviewMode, type InterviewReport, type ScheduleInterviewResponse,
@@ -422,7 +424,36 @@ function ReportView({ report }: { report: InterviewReport }) {
       )}
 
       <section>
-        <h4 className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">Questions and responses</h4>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h4 className="text-xs font-medium uppercase tracking-wide text-zinc-500">Questions and responses</h4>
+          {transcript.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                downloadTranscript(
+                  transcriptFilename(report.candidate?.name || report.candidate?.email, interview.scheduled_at),
+                  transcriptText(
+                    [
+                      ["Candidate", report.candidate?.name || report.candidate?.email],
+                      ["Job", report.job?.title],
+                      ["Interview", MODE_LABEL[interview.mode] || interview.mode],
+                      ["Scheduled for", fmtDate(interview.scheduled_at)],
+                      ["Duration", session?.duration_sec ? fmtDuration(session.duration_sec) : null],
+                      ["Recommendation", evaluation?.recommendation],
+                    ],
+                    transcript.map((t) => ({
+                      speaker: t.role === "interviewer" ? "Interviewer" : "Candidate",
+                      text: t.text,
+                    })),
+                  ),
+                )
+              }
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
+            >
+              <Download className="h-3.5 w-3.5" /> Download transcript
+            </button>
+          )}
+        </div>
         {transcript.length === 0 ? (
           <p className="text-[13px] text-zinc-400">No transcript recorded.</p>
         ) : (

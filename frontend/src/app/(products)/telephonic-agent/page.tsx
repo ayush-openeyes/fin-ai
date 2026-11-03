@@ -8,11 +8,12 @@ import {
   Phone, Sparkles, ArrowRight, Globe, Clock, MessageSquare, RefreshCw,
   BarChart3, CheckCircle2, Upload, FileText, Code2, MessageCircle,
   User, MapPin, Briefcase, Languages, ShieldCheck, Target, PhoneMissed,
-  Loader2, Bot, PhoneCall, AlertTriangle, PhoneOff, CalendarClock, Mail,
+  Loader2, Bot, PhoneCall, AlertTriangle, PhoneOff, CalendarClock, Mail, Download,
 } from "lucide-react";
 import { StatusPill, type StatusTone } from "@/components/ui/status-pill";
 import { getLlmopsHeaders } from "@/lib/llmopsIdentity";
 import { getAuthHeaders } from "@/lib/auth";
+import { downloadTranscript, transcriptFilename, transcriptText } from "@/lib/transcript";
 import FeedbackButtons from "@/components/FeedbackButtons";
 import { getApiBaseUrl } from "@/lib/apiConfig";
 
@@ -578,6 +579,31 @@ function RealCallSection() {
                   </div>
                 )}
 
+                {call.transcript.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadTranscript(
+                        transcriptFilename(call.candidate_name),
+                        transcriptText(
+                          [
+                            ["Candidate", call.candidate_name],
+                            ["Role", call.role_title],
+                            ["Phone", call.to_number],
+                            ["Duration", call.duration_sec ? `${Math.round(call.duration_sec)} s` : null],
+                          ],
+                          call.transcript.map((t) => ({
+                            speaker: t.role === "agent" ? "AI recruiter" : call.candidate_name || "Candidate",
+                            text: t.text,
+                          })),
+                        ),
+                      )
+                    }
+                    className="mb-2 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download transcript
+                  </button>
+                )}
                 {call.transcript.length > 0 ? (
                   <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                     {call.transcript.map((turn, i) => (

@@ -4,12 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
-  Check, ChevronDown, ChevronRight, FileText, Loader2, Plus, RefreshCw, Send, X,
+  Check, ChevronDown, ChevronRight, Download, FileText, Loader2, Plus, RefreshCw, Send, X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
+import { downloadTranscript, transcriptFilename, transcriptText } from "@/lib/transcript";
 import {
   errorMessage, getApplication360, setStage, openResume, recordRoundOutcome,
   createOffer, updateOffer,
@@ -287,7 +288,34 @@ function VoiceScreeningTab({ data, onReload }: { data: Application360; onReload:
       )}
 
       {call && (call.transcript || []).length > 0 && (
-        <Panel title="Transcript" description={`${call.transcript.length} turns`}>
+        <Panel
+          title="Transcript"
+          description={`${call.transcript.length} turns`}
+          action={
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                downloadTranscript(
+                  transcriptFilename(candidate.name, call.created_at),
+                  transcriptText(
+                    [
+                      ["Candidate", candidate.name],
+                      ["Job", data.job?.title],
+                      ["Call placed", call.created_at ? new Date(call.created_at).toLocaleString() : null],
+                    ],
+                    call.transcript.map((t) => ({
+                      speaker: t.role === "agent" ? "AI recruiter" : candidate.name || "Candidate",
+                      text: t.text,
+                    })),
+                  ),
+                )
+              }
+            >
+              <Download className="mr-1.5 h-3.5 w-3.5" /> Download transcript
+            </Button>
+          }
+        >
           <ol className="-my-2 max-h-[360px] divide-y divide-zinc-100 overflow-y-auto">
             {call.transcript.map((t, i) => (
               <li key={i} className="grid grid-cols-[110px_1fr] gap-3 py-2.5 text-[13px]">
