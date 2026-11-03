@@ -45,8 +45,15 @@ const BARGE_IN_TRIGGER_MS = 300;
 
 // How many candidate answers the adaptive interview loop (POST
 // /interview/turn) asks for before wrapping up — mirrors the backend's
-// own max_turns default and drives the "Question X of N" display.
+// own max_turns default and drives the "Question X of N" display. A
+// scheduled interview with a duration ignores it and runs by the clock.
 const MAX_CANDIDATE_TURNS = 6;
+
+type TurnResponse = {
+  question: string;
+  is_final: boolean;
+  time_budget?: { duration_minutes: number; remaining_seconds: number } | null;
+};
 
 /** Compact resume summary handed to the per-turn LLM so follow-up questions
  * stay grounded in what's actually on the candidate's resume, not just the
@@ -320,6 +327,9 @@ export default function InterviewRoom({
 
   const startedAtRef = useRef<number>(0);
   const [elapsedMs, setElapsedMs] = useState(0);
+  // A scheduled interview's booked length: the server ends it by the clock,
+  // not after MAX_CANDIDATE_TURNS (backend services/interview_pacing.py).
+  const [timeBudget, setTimeBudget] = useState<{ durationMinutes: number; endsAtElapsedMs: number } | null>(null);
 
   // Initialize WebSocket for ultra-low latency turns
   useEffect(() => {
@@ -637,13 +647,25 @@ export default function InterviewRoom({
     [roleTitle, jdText, sessionId, candidateName, email, proctoring.flags.length, proctoring.integrityScore],
   );
 
+  const applyTimeBudget = useCallback((budget: TurnResponse["time_budget"]) => {
+    setTimeBudget(
+      budget
+        ? {
+            durationMinutes: budget.duration_minutes,
+            endsAtElapsedMs:
+              (startedAtRef.current ? Date.now() - startedAtRef.current : 0) + budget.remaining_seconds * 1000,
+          }
+        : null,
+    );
+  }, []);
+
   /** Asks the LLM for the interviewer's next line with WebSocket streaming acceleration */
   const advanceToNextQuestion = useCallback(
     async (history: TranscriptTurn[]) => {
       if (endedRef.current) return;
       setPhase("thinking");
       try {
-        let data: { question: string; is_final: boolean } | null = null;
+        let data: TurnResponse | null = null;
         wsSpeechRef.current = null;
 
         // 1. Try ultra-low latency WebSocket pipeline
@@ -720,12 +742,13 @@ export default function InterviewRoom({
             25000,
           );
           if (!res.ok) throw new Error(`Interview turn request failed (${res.status})`);
-          data = (await res.json()) as { question: string; is_final: boolean };
+          data = (await res.json()) as TurnResponse;
         }
         if (endedRef.current) {
           playerRef.current?.stop();
           return;
         }
+        applyTimeBudget(data.time_budget);
 
         // Interrupted before the model wrote anything: nothing was said, and
         // the server recorded no question — keep histories in step.
@@ -749,7 +772,7 @@ export default function InterviewRoom({
         setPhase("listening");
       }
     },
-    [roleTitle, jdText, sessionId, addTurn, speak, startWsSpeech, interruptSpeech, runEvaluation],
+    [roleTitle, jdText, sessionId, addTurn, speak, startWsSpeech, interruptSpeech, runEvaluation, applyTimeBudget],
   );
 
   /** Opt-in screen recording — a separate getDisplayMedia() stream alongside
@@ -1052,13 +1075,14 @@ export default function InterviewRoom({
       // 30 s aborted it and the interview could not start at all.
       const res = await fetchWithRetry(`${API_URL}/api/v1/screening/start`, { method: "POST", headers: getAuthHeaders(), body: formData }, 1, 60000);
       if (!res.ok) throw new Error(`Screening start failed (${res.status})`);
-      const data = (await res.json()) as ScreeningStartResponse;
+      const data = (await res.json()) as ScreeningStartResponse & Pick<TurnResponse, "time_budget">;
 
       if (!data.questions || data.questions.length === 0) throw new Error("No questions returned");
 
       setCandidateName(data.resume_profile?.candidate_name || null);
       resumeContextRef.current = data.resume_profile ? buildResumeContext(data.resume_profile) : "";
       resumeSkillsRef.current = data.resume_profile?.skills || [];
+      applyTimeBudget(data.time_budget);
 
       if (endedRef.current) return;
       const greeting = data.questions[0];
@@ -1075,7 +1099,7 @@ export default function InterviewRoom({
   }, [
     resumeFile, resumeOnFile, roleTitle, jdText, sessionId, startProctoring, stopProctoring, addTurn, speak,
     getPlayer, screenRecordingEnabled, startScreenRecording, startScreenCheck,
-    startBehavioralRecording, speakerMonitorConsent, startSpeakerCapture,
+    startBehavioralRecording, speakerMonitorConsent, startSpeakerCapture, applyTimeBudget,
   ]);
 
   /** Hands-free turn: opens the mic the instant we're "listening" and lets
@@ -1661,7 +1685,12 @@ export default function InterviewRoom({
   const aiSpeaking = phase === "speaking";
   const candidateSpeaking = phase === "recording";
   const lastQuestion = [...transcript].reverse().find((t) => t.role === "interviewer");
-  const questionNumber = Math.min(candidateTurnsSoFar + 1, MAX_CANDIDATE_TURNS);
+  const questionNumber = timeBudget ? candidateTurnsSoFar + 1 : Math.min(candidateTurnsSoFar + 1, MAX_CANDIDATE_TURNS);
+  const msLeft = timeBudget ? Math.max(0, timeBudget.endsAtElapsedMs - elapsedMs) : 0;
+  const minutesLeft = Math.ceil(msLeft / 60000);
+  const progress = timeBudget
+    ? 1 - msLeft / (timeBudget.durationMinutes * 60000)
+    : candidateTurnsSoFar / MAX_CANDIDATE_TURNS;
   const aiStatus =
     phase === "speaking" ? "Speaking"
     : phase === "thinking" || phase === "transcribing" ? "Thinking"
@@ -1685,11 +1714,15 @@ export default function InterviewRoom({
             <div className="flex items-center gap-2 text-[11px] text-zinc-400">
               {transcript.length > 0 ? (
                 <>
-                  <span>Question {questionNumber} of {MAX_CANDIDATE_TURNS}</span>
+                  <span>
+                    {timeBudget
+                      ? `Question ${questionNumber} · ${minutesLeft} min left`
+                      : `Question ${questionNumber} of ${MAX_CANDIDATE_TURNS}`}
+                  </span>
                   <span className="hidden sm:flex h-1 w-24 overflow-hidden rounded-full bg-white/10">
                     <span
                       className="h-full rounded-full bg-blue-400 transition-all duration-500"
-                      style={{ width: `${(candidateTurnsSoFar / MAX_CANDIDATE_TURNS) * 100}%` }}
+                      style={{ width: `${Math.min(1, Math.max(0, progress)) * 100}%` }}
                     />
                   </span>
                 </>

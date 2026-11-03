@@ -8,6 +8,7 @@ separate bespoke LLM integration.
 """
 from typing import Any, Dict, List, Optional
 
+from . import interview_pacing
 from .llm_service import generate_json_resilient as generate_json
 
 INTERVIEWER_NAME = "Ayush"
@@ -18,7 +19,7 @@ Conduct a natural, adaptive interview:
 - Ask ONE question at a time.
 - Start by greeting the candidate and asking them to introduce themselves, then probe technical depth, past experience, and problem solving based on what the candidate actually said — follow up on specifics instead of reading a fixed script.
 - Keep each line concise (1-3 sentences), conversational, and professional.
-- After the candidate has answered {max_turns} questions, wrap up: thank them for their time and set is_final=true with a short closing line instead of a new question.
+{pacing}
 
 {resume_context}{jd_context}
 Return ONLY a JSON object with this exact shape: {{"question": "<the next thing to say to the candidate>", "is_final": <true|false>}}"""
@@ -114,17 +115,29 @@ def generate_next_turn(
     jd_text: Optional[str] = None,
     max_turns: int = 5,
     resume_context: Optional[str] = None,
+    time_budget: Optional[interview_pacing.TimeBudget] = None,
 ) -> Dict[str, Any]:
     """
     Given the conversation so far, asks the LLM for the interviewer's next
-    line. Returns {"question": str, "is_final": bool}.
+    line. Returns {"question": str, "is_final": bool}. With a time_budget
+    (a scheduled interview's duration) the clock, not max_turns, decides
+    when it ends (services/interview_pacing.py).
     """
     candidate_turns = sum(1 for t in history if t.get("role") == "candidate")
     jd_context = f"The role's job description:\n{jd_text.strip()}\n" if jd_text else ""
     resume_ctx = f"The candidate's resume summary:\n{resume_context.strip()}\n" if resume_context else ""
 
+    close = "thank them for their time and set is_final=true with a short closing line instead of a new question."
+    if time_budget:
+        forced_final = interview_pacing.must_close(time_budget, candidate_turns)
+        llm_may_close = forced_final or interview_pacing.may_close(time_budget)
+        pacing = interview_pacing.pacing_rule(time_budget, candidate_turns, close[0].upper() + close[1:])
+    else:
+        forced_final = candidate_turns >= max_turns
+        llm_may_close = True
+        pacing = f"- After the candidate has answered {max_turns} questions, wrap up: {close}"
     system_instruction = TURN_SYSTEM_INSTRUCTION.format(
-        name=INTERVIEWER_NAME, role_title=role_title, max_turns=max_turns,
+        name=INTERVIEWER_NAME, role_title=role_title, pacing=pacing,
         jd_context=jd_context, resume_context=resume_ctx,
     )
 
@@ -143,15 +156,17 @@ def generate_next_turn(
         # Never let the transcript go unanswered — a visibly generic fallback
         # question is better than a silently broken interview loop.
         print(f"[Interview Service Error] {e}")
-        result = {"question": FALLBACK_QUESTION, "is_final": candidate_turns >= max_turns}
+        result = {"question": FALLBACK_QUESTION, "is_final": forced_final}
 
     if not isinstance(result, dict) or not result.get("question"):
-        result = {"question": FALLBACK_QUESTION, "is_final": candidate_turns >= max_turns}
+        result = {"question": FALLBACK_QUESTION, "is_final": forced_final}
 
     # Hard stop: once the turn limit is reached, force is_final=True even if
     # the LLM returned is_final=false — setdefault alone only fills the key
     # when it's absent, so it could never override a wrongly-false answer.
-    result["is_final"] = bool(result.get("is_final", False)) or candidate_turns >= max_turns
+    # A timed interview ignores an early is_final from the LLM — ending
+    # after a handful of answers is exactly what time pacing replaces.
+    result["is_final"] = (bool(result.get("is_final", False)) and llm_may_close) or forced_final
     return result
 
 
@@ -168,7 +183,7 @@ Conduct a natural, adaptive interview:
 - Keep each line concise (1-3 sentences), conversational, and professional.
 - Open with a short spoken reaction to what they said as its own sentence of a few words (for example "That makes sense." or "Got it, thanks."), then ask your question. A short first sentence lets your voice start sooner.
 - Plain spoken English only: no markdown, lists, emojis, headings, JSON, or stage directions.
-- After the candidate has answered {max_turns} questions, wrap up instead of asking a new question: begin your reply with {marker} and then thank them for their time in one or two sentences.
+{pacing}
 
 {resume_context}{jd_context}
 Reply with ONLY the words you say to the candidate."""
@@ -197,6 +212,7 @@ async def stream_next_turn(
     resume_context: Optional[str] = None,
     result: Optional[Dict[str, Any]] = None,
     timings: Optional[Dict[str, Any]] = None,
+    time_budget: Optional[interview_pacing.TimeBudget] = None,
 ):
     """Async generator of the interviewer's next line as text deltas, straight
     from the provider's token stream. `result` is filled with
@@ -207,11 +223,19 @@ async def stream_next_turn(
     result = result if result is not None else {}
     candidate_turns, jd_context, resume_ctx, prompt = _turn_contexts(
         history, role_title, jd_text, max_turns, resume_context)
+    close = f"begin your reply with {FINAL_MARKER} and then thank them for their time in one or two sentences."
+    if time_budget:
+        forced_final = interview_pacing.must_close(time_budget, candidate_turns)
+        llm_may_close = forced_final or interview_pacing.may_close(time_budget)
+        pacing = interview_pacing.pacing_rule(time_budget, candidate_turns, "To close, " + close)
+    else:
+        forced_final = candidate_turns >= max_turns
+        llm_may_close = True
+        pacing = f"- After the candidate has answered {max_turns} questions, wrap up instead of asking a new question: {close}"
     system_instruction = STREAM_TURN_SYSTEM_INSTRUCTION.format(
-        name=INTERVIEWER_NAME, role_title=role_title, max_turns=max_turns, marker=FINAL_MARKER,
-        jd_context=jd_context, resume_context=resume_ctx,
+        name=INTERVIEWER_NAME, role_title=role_title,
+        pacing=pacing, jd_context=jd_context, resume_context=resume_ctx,
     )
-    forced_final = candidate_turns >= max_turns
     result.update({"is_final": forced_final, "fallback": False})
 
     head = ""        # held until we know whether the reply starts with the marker
@@ -229,7 +253,8 @@ async def stream_next_turn(
                 continue  # could still be the marker — wait for more
             resolved = True
             if stripped.startswith(FINAL_MARKER):
-                result["is_final"] = True
+                if llm_may_close:
+                    result["is_final"] = True
                 stripped = stripped[len(FINAL_MARKER):].lstrip()
             if stripped:
                 produced = True

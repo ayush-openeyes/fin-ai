@@ -12,7 +12,7 @@ from .deps import get_current_user
 from ..config import settings
 from ..database import get_db
 from ..memory import global_memory, orchestrator
-from ..services import interview_transcript
+from ..services import interview_pacing, interview_transcript
 from ..services.email_service import send_invite_email
 from ..services.screening_service import (
     _serialize_screening_result,
@@ -107,6 +107,8 @@ async def start_screening(
         questions = result.get("questions") or []
         greeting = questions[0].get("text") if questions and isinstance(questions[0], dict) else None
         interview_transcript.record_start(db, session.id, greeting)
+        if isinstance(result, dict):
+            result["time_budget"] = interview_pacing.time_budget(db, session.id)
     return result
 
 
