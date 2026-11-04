@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { useToast } from "@/components/ui/toast";
 import { copyText } from "@/lib/clipboard";
+import { InterviewQa } from "@/components/interview/InterviewQa";
 import { downloadTranscript, transcriptFilename, transcriptText } from "@/lib/transcript";
 import {
   errorMessage, getInterviewReport, scheduleInterview,
@@ -454,26 +455,8 @@ function ReportView({ report }: { report: InterviewReport }) {
             </button>
           )}
         </div>
-        {transcript.length === 0 ? (
-          <p className="text-[13px] text-zinc-400">No transcript recorded.</p>
-        ) : (
-          <ol className="space-y-2">
-            {transcript.map((t, i) => (
-              <li
-                key={i}
-                className={cn(
-                  "rounded-md px-3 py-2 text-[13px] leading-relaxed",
-                  t.role === "interviewer" ? "bg-zinc-50 text-zinc-800" : "border border-zinc-200 text-zinc-700",
-                )}
-              >
-                <span className="mb-0.5 block text-[11px] font-medium uppercase tracking-wide text-zinc-400">
-                  {t.role === "interviewer" ? "Interviewer" : "Candidate"}
-                </span>
-                {t.text}
-              </li>
-            ))}
-          </ol>
-        )}
+        {/* Each question with its answer, not a flat list of turns. */}
+        <InterviewQa turns={transcript} />
       </section>
 
       <section>

@@ -30,3 +30,53 @@ export function downloadTranscript(filename: string, text: string): void {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** The interview's fixed welcome (backend services/interview_opening.py). */
+const OPENING_GREETING_END = "How are you doing today?";
+export const OPENING_INTRO = "Great! Let's begin with a brief introduction about yourself.";
+
+type Turn = { role: string; text: string };
+
+const norm = (text: string) => (text || "").split(/\s+/).filter(Boolean).join(" ");
+
+/** Candidate answers that count as interview answers: from the self-introduction
+ * on when the interview used the scripted welcome, every answer otherwise. */
+export function countedAnswers(turns: Turn[]): number {
+  const first = turns.find((t) => t.role === "interviewer");
+  const all = turns.filter((t) => t.role === "candidate").length;
+  if (!first || !norm(first.text).startsWith("Hello") || !norm(first.text).endsWith(OPENING_GREETING_END)) {
+    return all;
+  }
+  const intro = turns.findIndex((t) => t.role === "interviewer" && norm(t.text) === OPENING_INTRO);
+  return intro < 0 ? 0 : turns.slice(intro).filter((t) => t.role === "candidate").length;
+}
+
+export type QaPair = { n: number; question: string; answer: string };
+
+/** The conversation as numbered question → answer pairs. Interviewer lines in
+ * a row form one question; candidate lines until the next question form its
+ * answer. A last question with no reply (the closing line) has answer "". */
+export function questionAnswerPairs(turns: Turn[]): QaPair[] {
+  const pairs: QaPair[] = [];
+  let question: string[] = [];
+  let answer: string[] = [];
+  const push = () => {
+    if (question.length || answer.length) {
+      pairs.push({ n: pairs.length + 1, question: question.join(" "), answer: answer.join(" ") });
+    }
+    question = [];
+    answer = [];
+  };
+  for (const t of turns) {
+    const text = (t.text || "").trim();
+    if (!text) continue;
+    if (t.role === "interviewer") {
+      if (answer.length) push();
+      question.push(text);
+    } else {
+      answer.push(text);
+    }
+  }
+  push();
+  return pairs;
+}

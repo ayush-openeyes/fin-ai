@@ -12,7 +12,7 @@ from .deps import get_current_user
 from ..config import settings
 from ..database import get_db
 from ..memory import global_memory, orchestrator
-from ..services import interview_pacing, interview_transcript
+from ..services import interview_opening, interview_pacing, interview_transcript
 from ..services.email_service import send_invite_email
 from ..services.screening_service import (
     _serialize_screening_result,
@@ -103,6 +103,13 @@ async def start_screening(
     # Resume parsing + LLM calls take seconds; off the event loop so they
     # don't stall every other request and live interview WebSocket.
     result = await run_in_threadpool(parse_resume_and_generate_questions, content, role_title.strip(), jd_text or None)
+    # Every interview opens with the same polite welcome (services/
+    # interview_opening.py), never straight on a resume question.
+    questions = result.get("questions") if isinstance(result, dict) else None
+    if questions and isinstance(questions[0], dict):
+        profile = result.get("resume_profile") or {}
+        name = profile.get("candidate_name") if isinstance(profile, dict) else None
+        questions[0]["text"] = interview_opening.greeting(name)
     if session:
         questions = result.get("questions") or []
         greeting = questions[0].get("text") if questions and isinstance(questions[0], dict) else None
@@ -278,6 +285,29 @@ PENALTY_MAP = {
 }
 
 
+# Most a flag type may take off in one interview, as in the browser
+# (hooks/useProctoring.ts): natural glances and room noise must not drain a
+# 30-minute interview's score. Hard evidence (no face, a second face, tab
+# switches, paste, devtools, a second screen) is never capped.
+PENALTY_CAP = {
+    "looking_away": 15,
+    "reading_detected": 15,
+    "background_noise": 10,
+    "cross_talk": 16,
+}
+
+
+def flag_deduction(flags) -> int:
+    taken: dict = {}
+    for flag in flags:
+        penalty = PENALTY_MAP.get(flag.type, 5)
+        cap = PENALTY_CAP.get(flag.type)
+        if cap is not None:
+            penalty = max(0, min(penalty, cap - taken.get(flag.type, 0)))
+        taken[flag.type] = taken.get(flag.type, 0) + penalty
+    return sum(taken.values())
+
+
 @router.post("/proctor/telemetry")
 def record_proctor_telemetry(payload: ProctorTelemetryPayload, db: Session = Depends(get_db)):
     """
@@ -291,7 +321,7 @@ def record_proctor_telemetry(payload: ProctorTelemetryPayload, db: Session = Dep
     )
     if not session:
         # In setup/demo mode without saved session, return calculated verification
-        total_deduction = sum(PENALTY_MAP.get(f.type, 5) for f in payload.flags)
+        total_deduction = flag_deduction(payload.flags)
         verified_score = max(0, 100 - total_deduction)
         return {
             "status": "acknowledged",
@@ -300,9 +330,7 @@ def record_proctor_telemetry(payload: ProctorTelemetryPayload, db: Session = Dep
         }
 
     # Recompute authoritative penalty deduction on server
-    total_deduction = 0
-    for flag in payload.flags:
-        total_deduction += PENALTY_MAP.get(flag.type, 5)
+    total_deduction = flag_deduction(payload.flags)
 
     if payload.devtools_detected:
         total_deduction += PENALTY_MAP["devtools_opened"]

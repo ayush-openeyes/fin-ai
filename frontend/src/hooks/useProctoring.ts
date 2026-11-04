@@ -27,7 +27,13 @@ const WASM_BASE = `${BASE_PATH}/mediapipe/wasm`;
 const MODEL_URL = `${BASE_PATH}/mediapipe/models/face_landmarker.task`;
 
 const NO_FACE_GRACE_MS = 3000; // spec: flag "no face" only after >3s
-const LOOKING_AWAY_GRACE_MS = 2500; // spec: flag "looking away" after >2-3s
+// Natural glances (at the screen below the camera, or away while thinking)
+// drained the score over a long interview: each looking-away flag cost 5
+// points every 4 s, and quick eye movement while reading the question on
+// screen cost 10. Now looking away counts after 5 s and once per 30 s,
+// reading needs a sustained scanning pattern, and both have a ceiling.
+const LOOKING_AWAY_GRACE_MS = 5000;
+const SOFT_RE_FLAG_INTERVAL_MS = 30000;
 const MULTI_FACE_DEBOUNCE_MS = 1500;
 const RE_FLAG_INTERVAL_MS = 4000; // don't spam the same sustained flag every frame
 const DETECT_FPS = 8;
@@ -99,6 +105,15 @@ const FLAG_PENALTY: Record<FlagType, number> = {
   multi_screen: 10,
   background_noise: 5,
   cross_talk: 8,
+};
+
+/** Most a flag type can take off the score in one interview. Signals that
+ * natural behaviour also produces are capped; hard evidence is not. */
+const FLAG_PENALTY_CAP: Partial<Record<FlagType, number>> = {
+  looking_away: 15,
+  reading_detected: 15,
+  background_noise: 10,
+  cross_talk: 16,
 };
 
 const FLAG_LABEL: Record<FlagType, string> = {
@@ -217,8 +232,10 @@ function isLookingAwayFromLandmarks(
   const horizontalRatio = (nose.x - leftOuter.x) / faceWidth;
   const verticalRatio = (nose.y - forehead.y) / faceHeight;
 
-  const horizontalOff = horizontalRatio < 0.35 || horizontalRatio > 0.65;
-  const verticalOff = verticalRatio < 0.35 || verticalRatio > 0.75;
+  // Wide enough for a normal seat: a webcam above the screen sees the nose
+  // low while the candidate reads the screen, so vertical has more room.
+  const horizontalOff = horizontalRatio < 0.28 || horizontalRatio > 0.72;
+  const verticalOff = verticalRatio < 0.3 || verticalRatio > 0.82;
   return horizontalOff || verticalOff;
 }
 
@@ -257,6 +274,8 @@ export function useProctoring(sessionId?: string) {
   const lastMultiFaceFlagRef = useRef(0);
   const lastNoFaceFlagRef = useRef(0);
   const lastLookAwayFlagRef = useRef(0);
+  // Points each flag type has already taken off (see FLAG_PENALTY_CAP).
+  const deductedRef = useRef<Partial<Record<FlagType, number>>>({});
   const lastReadingFlagRef = useRef(0);
   const lastTabFlagRef = useRef(0);
   const lastDevToolsFlagRef = useRef(0);
@@ -299,6 +318,10 @@ export function useProctoring(sessionId?: string) {
   const [faceBoxes, setFaceBoxes] = useState<FaceBox[]>([]);
 
   const pushFlag = useCallback((type: FlagType) => {
+    const cap = FLAG_PENALTY_CAP[type];
+    const already = deductedRef.current[type] ?? 0;
+    const penalty = cap === undefined ? FLAG_PENALTY[type] : Math.max(0, Math.min(FLAG_PENALTY[type], cap - already));
+    deductedRef.current[type] = already + penalty;
     setState((prev) => {
       const flag: ProctorFlag = {
         id: `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -308,7 +331,7 @@ export function useProctoring(sessionId?: string) {
       };
       return {
         ...prev,
-        integrityScore: Math.max(0, prev.integrityScore - FLAG_PENALTY[type]),
+        integrityScore: Math.max(0, prev.integrityScore - penalty),
         flags: [flag, ...prev.flags].slice(0, 30),
         activeAlert: flag.message,
       };
@@ -408,7 +431,7 @@ export function useProctoring(sessionId?: string) {
             const sustainedFor = wallClock - lookingAwaySinceRef.current;
             if (
               sustainedFor > LOOKING_AWAY_GRACE_MS &&
-              wallClock - lastLookAwayFlagRef.current > RE_FLAG_INTERVAL_MS
+              wallClock - lastLookAwayFlagRef.current > SOFT_RE_FLAG_INTERVAL_MS
             ) {
               lastLookAwayFlagRef.current = wallClock;
               pushFlag("looking_away");
@@ -425,8 +448,10 @@ export function useProctoring(sessionId?: string) {
           const irisRatio = getIrisHorizontalRatio(faces[0]);
           if (irisRatio !== null) {
             irisRatiosRef.current.push({ time: wallClock, ratio: irisRatio });
-            irisRatiosRef.current = irisRatiosRef.current.filter((item) => wallClock - item.time < 3000);
-            if (irisRatiosRef.current.length >= 6) {
+            // Reading a script is a sustained left-right sweep; a glance or
+            // reading the question once is not. Look at 6 s of eye movement.
+            irisRatiosRef.current = irisRatiosRef.current.filter((item) => wallClock - item.time < 6000);
+            if (irisRatiosRef.current.length >= 24) {
               const ratios = irisRatiosRef.current.map((i) => i.ratio);
               const minRatio = Math.min(...ratios);
               const maxRatio = Math.max(...ratios);
@@ -435,9 +460,9 @@ export function useProctoring(sessionId?: string) {
               for (let i = 1; i < ratios.length; i++) {
                 if (Math.abs(ratios[i] - ratios[i - 1]) > 0.08) shifts++;
               }
-              if (diff > 0.16 && shifts >= 2) {
+              if (diff > 0.2 && shifts >= 6) {
                 isReading = true;
-                if (wallClock - lastReadingFlagRef.current > RE_FLAG_INTERVAL_MS) {
+                if (wallClock - lastReadingFlagRef.current > SOFT_RE_FLAG_INTERVAL_MS) {
                   lastReadingFlagRef.current = wallClock;
                   pushFlag("reading_detected");
                 }
@@ -551,6 +576,7 @@ export function useProctoring(sessionId?: string) {
   }, []);
 
   const start = useCallback(async () => {
+    deductedRef.current = {};
     setState((prev) => ({
       ...prev,
       status: "starting",

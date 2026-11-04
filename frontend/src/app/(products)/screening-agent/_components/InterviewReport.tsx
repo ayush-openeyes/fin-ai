@@ -7,6 +7,7 @@ import AudioIntegrity from "./AudioIntegrity";
 import ScreenIntegrity from "./ScreenIntegrity";
 import InterviewRecordings from "./InterviewRecordings";
 import BehavioralAnalysis from "./BehavioralAnalysis";
+import { InterviewQa } from "@/components/interview/InterviewQa";
 
 const RECOMMENDATION_STYLES: Record<string, { bg: string; text: string }> = {
   "Strong Hire": { bg: "bg-emerald-50 border-emerald-200", text: "text-emerald-700" },
@@ -60,8 +61,11 @@ function formatDuration(sec: number | null): string {
 export default function InterviewReport({
   evaluation,
   sessionId,
+  transcript,
 }: {
   evaluation: EvaluationResult;
+  /** The conversation, shown as questions with their answers. */
+  transcript?: { role: string; text: string }[];
   /** Fallback subject id for feedback when this report has no persisted
    * report_id (ad-hoc practice interviews with no invite-link session). */
   sessionId?: string;
@@ -189,6 +193,13 @@ export default function InterviewReport({
         <div className="mt-4 flex items-center gap-1.5 text-[11px] text-zinc-400">
           <ShieldAlert className="w-3.5 h-3.5" /> BrewShield integrity score:{" "}
           <span className="font-semibold text-zinc-600">{evaluation.integrity_score}/100</span>
+        </div>
+      )}
+
+      {transcript && transcript.length > 0 && (
+        <div className="mt-6">
+          <h4 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-zinc-500">Questions and responses</h4>
+          <InterviewQa turns={transcript} />
         </div>
       )}
 

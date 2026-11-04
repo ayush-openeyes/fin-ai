@@ -8,7 +8,7 @@ separate bespoke LLM integration.
 """
 from typing import Any, Dict, List, Optional
 
-from . import interview_pacing
+from . import interview_opening, interview_pacing
 from .llm_service import generate_json_resilient as generate_json
 
 INTERVIEWER_NAME = "Ayush"
@@ -17,7 +17,7 @@ TURN_SYSTEM_INSTRUCTION = """You are {name}, the AI interviewer for Fin AI's Scr
 
 Conduct a natural, adaptive interview:
 - Ask ONE question at a time.
-- Start by greeting the candidate and asking them to introduce themselves, then probe technical depth, past experience, and problem solving based on what the candidate actually said — follow up on specifics instead of reading a fixed script.
+- The greeting and the candidate's self-introduction are already done. Do not greet again: build on their introduction and their resume (for example "I see in your resume that you have experience in ..."), then probe technical depth, past experience, and problem solving based on what the candidate actually said — follow up on specifics instead of reading a fixed script.
 - Keep each line concise (1-3 sentences), conversational, and professional.
 {pacing}
 
@@ -123,7 +123,10 @@ def generate_next_turn(
     (a scheduled interview's duration) the clock, not max_turns, decides
     when it ends (services/interview_pacing.py).
     """
-    candidate_turns = sum(1 for t in history if t.get("role") == "candidate")
+    scripted = interview_opening.next_line(history)
+    if scripted:
+        return {"question": scripted, "is_final": False}
+    candidate_turns = interview_opening.counted_answers(history)
     jd_context = f"The role's job description:\n{jd_text.strip()}\n" if jd_text else ""
     resume_ctx = f"The candidate's resume summary:\n{resume_context.strip()}\n" if resume_context else ""
 
@@ -179,7 +182,7 @@ STREAM_TURN_SYSTEM_INSTRUCTION = """You are {name}, the AI interviewer for Fin A
 
 Conduct a natural, adaptive interview:
 - Ask ONE question at a time.
-- Probe technical depth, past experience, and problem solving based on what the candidate actually said — follow up on specifics instead of reading a fixed script.
+- The greeting and the candidate's self-introduction are already done. Do not greet again: build on their introduction and their resume (for example "I see in your resume that you have experience in ..."), then probe technical depth, past experience, and problem solving based on what the candidate actually said — follow up on specifics instead of reading a fixed script.
 - Keep each line concise (1-3 sentences), conversational, and professional.
 - Open with a short spoken reaction to what they said as its own sentence of a few words (for example "That makes sense." or "Got it, thanks."), then ask your question. A short first sentence lets your voice start sooner.
 - Plain spoken English only: no markdown, lists, emojis, headings, JSON, or stage directions.
@@ -190,7 +193,7 @@ Reply with ONLY the words you say to the candidate."""
 
 
 def _turn_contexts(history, role_title, jd_text, max_turns, resume_context):
-    candidate_turns = sum(1 for t in history if t.get("role") == "candidate")
+    candidate_turns = interview_opening.counted_answers(history)
     jd_context = f"The role's job description:\n{jd_text.strip()}\n" if jd_text else ""
     resume_ctx = f"The candidate's resume summary:\n{resume_context.strip()}\n" if resume_context else ""
     if not history:
@@ -221,6 +224,11 @@ async def stream_next_turn(
     from .llm_stream import stream_text
 
     result = result if result is not None else {}
+    scripted = interview_opening.next_line(history)
+    if scripted:
+        result.update({"is_final": False, "fallback": False})
+        yield scripted
+        return
     candidate_turns, jd_context, resume_ctx, prompt = _turn_contexts(
         history, role_title, jd_text, max_turns, resume_context)
     close = f"begin your reply with {FINAL_MARKER} and then thank them for their time in one or two sentences."

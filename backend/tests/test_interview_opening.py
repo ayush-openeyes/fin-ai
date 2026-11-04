@@ -1,0 +1,82 @@
+"""The scripted, polite opening of an AI interview (services/interview_opening.py)."""
+import asyncio
+
+from app.services import interview_opening as op
+from app.services import interview_service, llm_stream
+
+
+def turns(*lines):
+    return [{"role": "interviewer" if i % 2 == 0 else "candidate", "text": t} for i, t in enumerate(lines)]
+
+
+def test_greeting_uses_the_first_name():
+    assert op.greeting("Riya Popat") == "Hello Riya! How are you doing today?"
+    assert op.greeting(None) == "Hello! How are you doing today?"
+    assert op.greeting("  ") == "Hello! How are you doing today?"
+
+
+def test_scripted_sequence_then_llm():
+    g = op.greeting("Riya")
+    assert op.next_line(turns(g, "I'm good, thanks")) == op.READY
+    assert op.next_line(turns(g, "good", op.READY, "Yes, ready")) == op.INTRO
+    assert op.next_line(turns(g, "good", op.READY, "yes", op.INTRO, "I am Riya...")) is None
+
+
+def test_not_ready_gets_one_take_your_time():
+    g = op.greeting("Riya")
+    assert op.next_line(turns(g, "fine", op.READY, "Not yet, give me a minute")) == op.NOT_READY
+    assert op.next_line(turns(g, "fine", op.READY, "no", op.NOT_READY, "still no")) == op.INTRO
+    # "now I'm ready" and "No, I'm ready" are ready.
+    assert op.next_line(turns(g, "fine", op.READY, "now I'm ready")) == op.INTRO
+    assert op.next_line(turns(g, "fine", op.READY, "No, I'm ready")) == op.INTRO
+
+
+def test_older_interviews_keep_their_behaviour():
+    hist = turns("Tell me about your Django project.", "I built ...")
+    assert op.next_line(hist) is None
+    assert op.counted_answers(hist) == 1
+
+
+def test_small_talk_is_not_counted():
+    g = op.greeting("Riya")
+    hist = turns(g, "good", op.READY, "yes", op.INTRO, "I am Riya", "Q1?", "A1")
+    assert op.counted_answers(hist) == 2  # the introduction and A1
+
+
+def test_turn_generators_speak_the_script_without_the_llm(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("LLM must not be called during the opening")
+
+    monkeypatch.setattr(interview_service, "generate_json", boom)
+    monkeypatch.setattr(llm_stream, "stream_text", boom)
+    hist = turns(op.greeting("Riya"), "good")
+    assert interview_service.generate_next_turn(hist, max_turns=1) == {"question": op.READY, "is_final": False}
+    result = {}
+
+    async def run():
+        return [d async for d in interview_service.stream_next_turn(hist, max_turns=1, result=result)]
+
+    assert "".join(asyncio.run(run())) == op.READY and result["is_final"] is False
+
+
+def test_turn_limit_counts_only_real_answers(monkeypatch):
+    monkeypatch.setattr(interview_service, "generate_json", lambda p, s: {"question": "Next?", "is_final": False})
+    g = op.greeting("Riya")
+    hist = turns(g, "good", op.READY, "yes", op.INTRO, "intro", "Q1?", "A1", "Q2?", "A2")
+    # 5 candidate answers in total, but only 3 count: under a limit of 4.
+    assert interview_service.generate_next_turn(hist, max_turns=4)["is_final"] is False
+    hist += turns("Q3?", "A3")[:0] + [{"role": "interviewer", "text": "Q3?"}, {"role": "candidate", "text": "A3"}]
+    assert interview_service.generate_next_turn(hist, max_turns=4)["is_final"] is True
+
+
+# ── Proctoring: natural glances cannot drain the score ──────────────────
+
+def test_soft_flags_are_capped_hard_flags_are_not():
+    from types import SimpleNamespace as F
+
+    from app.api.screening import flag_deduction
+
+    glances = [F(type="looking_away")] * 40 + [F(type="reading_detected")] * 40
+    assert flag_deduction(glances) == 30  # 15 + 15, however long the interview
+    assert flag_deduction([F(type="tab_switch")] * 4) == 20
+    assert flag_deduction([F(type="no_face")] * 2 + [F(type="looking_away")] * 5) == 30 + 15

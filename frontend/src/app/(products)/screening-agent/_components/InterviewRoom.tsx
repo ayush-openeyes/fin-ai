@@ -19,6 +19,7 @@ import { getLlmopsHeaders } from "@/lib/llmopsIdentity";
 import { getAuthHeaders } from "@/lib/auth";
 import { getApiBaseUrl } from "@/lib/apiConfig";
 import { RecordingUploader } from "@/lib/recordingUpload";
+import { countedAnswers } from "@/lib/transcript";
 
 const API_URL = getApiBaseUrl();
 const INTERVIEWER_NAME = "Ayush";
@@ -631,7 +632,7 @@ export default function InterviewRoom({
               candidate_name: candidateName || undefined,
               email: email || undefined,
               time_taken_sec: startedAtRef.current ? Math.round((Date.now() - startedAtRef.current) / 1000) : null,
-              question_count: history.filter((t) => t.role === "candidate").length,
+              question_count: countedAnswers(history),
               proctor_flags_count: proctoring.flags.length,
               integrity_score: proctoring.integrityScore,
             }),
@@ -1362,7 +1363,8 @@ export default function InterviewRoom({
   const canStart = Boolean(
     roleTitle.trim() && (resumeFile || (resumeOnFile && sessionId)) && (!sessionId || recordingConsent),
   );
-  const candidateTurnsSoFar = transcript.filter((t) => t.role === "candidate").length;
+  // The welcome's small-talk answers are not interview answers.
+  const candidateTurnsSoFar = countedAnswers(transcript);
 
   if (canEditSetup) {
     return (
@@ -1689,7 +1691,7 @@ export default function InterviewRoom({
           </div>
         </div>
 
-        <InterviewReport evaluation={evaluation} sessionId={sessionId} />
+        <InterviewReport evaluation={evaluation} sessionId={sessionId} transcript={transcript} />
       </div>
     );
   }
