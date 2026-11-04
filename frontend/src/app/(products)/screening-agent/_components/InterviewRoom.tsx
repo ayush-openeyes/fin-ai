@@ -26,10 +26,16 @@ const DEFAULT_ROLE = "Backend Engineer";
 
 // Voice-activity detection tuning for the hands-free "just talk" mic — no
 // record button, the candidate's own speech starts and stops the turn.
+// An answer ended after a 1.3 s pause, and was cut off at 45 s, so a
+// candidate thinking mid-answer or giving a long answer was interrupted by
+// the next question. Now: a 2.2 s pause ends it, answers may run 2.5 min,
+// and once speech has started quieter speech (a soft voice, the dips between
+// syllables) still counts as speaking.
 const VAD_SPEECH_RMS_THRESHOLD = 0.025;
-const VAD_SILENCE_STOP_MS = 1300;
+const VAD_CONTINUE_RMS_THRESHOLD = 0.014;
+const VAD_SILENCE_STOP_MS = 2200;
 const VAD_NO_SPEECH_TIMEOUT_MS = 12000;
-const VAD_MAX_RECORD_MS = 45000;
+const VAD_MAX_RECORD_MS = 150000;
 
 // Barge-in: the candidate talking over the interviewer stops its speech.
 // Stricter than the answer VAD (louder + sustained) because the mic can
@@ -465,7 +471,8 @@ export default function InterviewRoom({
         setMicLevel(Math.min(1, rms * 6));
       }
 
-      if (rms > VAD_SPEECH_RMS_THRESHOLD) {
+      const speaking = rms > (hasSpokenRef.current ? VAD_CONTINUE_RMS_THRESHOLD : VAD_SPEECH_RMS_THRESHOLD);
+      if (speaking) {
         if (!hasSpokenRef.current) {
           hasSpokenRef.current = true;
           setHasHeardSpeech(true);
@@ -1121,6 +1128,8 @@ export default function InterviewRoom({
       recorder.onstop = async () => {
         // Silence-triggered stops set this already; timeouts end "now".
         speechEndAtRef.current ??= Date.now();
+        // Read before stopVadLoop: the answer's length sets the STT timeout.
+        const clipMs = recordingStartedAtRef.current ? Date.now() - recordingStartedAtRef.current : 0;
         stream.getTracks().forEach((t) => t.stop());
         stopVadLoop();
         setPhase("transcribing");
@@ -1129,7 +1138,10 @@ export default function InterviewRoom({
           const formData = new FormData();
           formData.append("file", blob, "answer.webm");
           const sttStartedAt = Date.now();
-          const res = await fetchWithRetry(`${API_URL}/api/v1/transcribe`, { method: "POST", body: formData }, 1, 25000);
+          // Longer answers take longer to transcribe (CPU Whisper): 25 s plus
+          // 0.4 s per second of audio, so a 2.5 min answer gets ~85 s.
+          const sttTimeoutMs = 25000 + Math.round(Math.max(0, clipMs) * 0.4);
+          const res = await fetchWithRetry(`${API_URL}/api/v1/transcribe`, { method: "POST", body: formData }, 1, sttTimeoutMs);
           if (!res.ok) throw new Error(`Transcription failed (${res.status})`);
           const data = await res.json();
           lastSttMsRef.current = Date.now() - sttStartedAt;
@@ -2073,7 +2085,7 @@ function MicStatusIndicator({
   let label = "Waiting…";
   if (active && !recording) label = "Getting your mic ready…";
   if (recording) {
-    label = hasHeardSpeech ? "Recording — pause when you're done" : "Listening — start speaking whenever you're ready";
+    label = hasHeardSpeech ? "Recording — pause for 2 seconds when you're done" : "Listening — start speaking whenever you're ready";
   }
 
   return (
