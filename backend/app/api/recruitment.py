@@ -654,6 +654,7 @@ def application_360(
     job_brief = {
         "id": job.id, "title": job.title, "department": job.department,
         "location": job.location, "status": job.status,
+        "interview_questions": job.interview_questions or [],
     } if job else None
 
     # ── Fraud scan (if linked) ──
@@ -1222,6 +1223,19 @@ class ScheduleInterviewIn(BaseModel):
     notes: Optional[str] = Field(None, max_length=1000)
     add_to_calendar: bool = True     # real Google Calendar event on the connected account
     send_invite_email: bool = True   # ai_screening: email the candidate their link
+    # ai_screening: HR's own questions, asked after the introduction. Saved as
+    # the job's default for its next interviews.
+    custom_questions: List[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("custom_questions")
+    @classmethod
+    def _clean_questions(cls, value: List[str]) -> List[str]:
+        out = []
+        for q in value:
+            q = " ".join((q or "").split())[:500]
+            if q and q not in out:
+                out.append(q)
+        return out
 
 
 def _serialize_interview(iv: models.Interview, contact_visible: bool = True) -> Dict[str, Any]:
@@ -1238,6 +1252,7 @@ def _serialize_interview(iv: models.Interview, contact_visible: bool = True) -> 
         "status_detail": iv.status_detail,
         "scheduled_at": _iso(iv.scheduled_at),
         "duration_minutes": iv.duration_minutes,
+        "custom_questions": iv.custom_questions or [],
         "interviewer_email": iv.interviewer_email if contact_visible else None,
         "meet_link": iv.meet_link,
         "calendar_event_id": iv.calendar_event_id,
@@ -1295,7 +1310,10 @@ def schedule_interview(
         duration_minutes=body.duration_minutes,
         interviewer_email=interviewer_email,
         status="scheduled",
+        custom_questions=body.custom_questions if body.mode == "ai_screening" and body.custom_questions else None,
     )
+    if body.mode == "ai_screening" and job is not None:
+        job.interview_questions = body.custom_questions or None
 
     link = None
     if body.mode == "ai_screening":

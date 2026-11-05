@@ -311,7 +311,7 @@ def ws_env(tmp_path, monkeypatch):
 
 
 def install_llm(monkeypatch, sentences, gap, closed=None):
-    async def fake(history, role_title="", jd_text=None, max_turns=6, resume_context=None, result=None, timings=None, time_budget=None):
+    async def fake(history, role_title="", jd_text=None, max_turns=6, resume_context=None, result=None, timings=None, time_budget=None, custom_questions=None):
         if result is not None:
             result.update({"is_final": False, "fallback": False})
         async for tok in slow_llm(sentences, gap, closed):

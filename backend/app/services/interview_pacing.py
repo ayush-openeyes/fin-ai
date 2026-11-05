@@ -73,3 +73,17 @@ def pacing_rule(budget: TimeBudget, candidate_turns: int, close_instruction: str
     if may_close(budget):
         rule += f" Time is nearly up: if the current topic has reached a natural end, you may close now. {close_instruction}"
     return rule
+
+
+def custom_questions(db: Session, session_id: Optional[str]) -> list:
+    """HR's own questions for this session's interview (asked after the
+    introduction), or [] when there are none."""
+    if not session_id:
+        return []
+    iv = (
+        db.query(models.Interview)
+        .filter(models.Interview.screening_session_id == session_id, models.Interview.custom_questions.isnot(None))
+        .order_by(models.Interview.created_at.desc())
+        .first()
+    )
+    return [q for q in (iv.custom_questions or []) if isinstance(q, str) and q.strip()] if iv else []

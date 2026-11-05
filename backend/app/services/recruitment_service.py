@@ -1059,14 +1059,13 @@ def _store_candidate_resume(candidate: Candidate, upload: ResumeUpload) -> None:
 
 
 def _analysis_summary(app: Application) -> str:
+    # Only the Resume Match Score is shown to HR; the ATS score is no longer
+    # used anywhere (it is still computed for the API's score fields).
     bits = []
-    ats = score_view(app, "ats_score")
     match = score_view(app, "match_score")
-    if ats["value"] is not None:
-        bits.append(f"ATS score {ats['value']}%")
     if match["value"] is not None:
         tag = " (keyword match, AI unavailable)" if match["status"] == SCORE_DEGRADED else ""
-        bits.append(f"JD match {match['value']}%{tag}")
+        bits.append(f"Resume match score {match['value']}%{tag}")
     if not bits:
         return "AI analysis unavailable for this resume"
     if app.analysis_status == "partial":

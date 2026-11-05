@@ -712,7 +712,6 @@ export default function CandidateDetailPage() {
   const matched = application.analysis.matched_skills || [];
   const reqTotal = matched.length + (application.analysis.missing_skills || []).length;
   const matchVal = application.scores.match_score.value;
-  const atsVal = application.scores.ats_score.value;
 
   const subline = [
     candidate.current_role && (currentEmployer ? `${candidate.current_role} at ${currentEmployer.company}` : candidate.current_role),
@@ -787,9 +786,8 @@ export default function CandidateDetailPage() {
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-px border-t border-zinc-200 bg-zinc-200 lg:grid-cols-4">
-          <Metric label="Role fit" value={matchVal !== null ? `${matchVal}%` : "—"} hint="Match to the job description" />
-          <Metric label="ATS score" value={atsVal !== null ? `${atsVal}%` : "—"} hint="Resume quality" />
+        <div className="grid grid-cols-2 gap-px border-t border-zinc-200 bg-zinc-200 lg:grid-cols-3">
+          <Metric label="Resume Match Score" value={matchVal !== null ? `${matchVal}%` : "—"} hint="How closely the resume matches the JD" />
           <Metric label="Requirements met" value={reqTotal ? `${matched.length} / ${reqTotal}` : "—"} hint="Required skills found" />
           <Metric label="AI recommendation" value={application.analysis.recommendation || "—"} hint="HR makes the decision" />
         </div>

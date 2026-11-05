@@ -73,7 +73,7 @@ export default function JobWorkspacePage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeStageTab, setActiveStageTab] = useState<Stage | "ALL">("ALL");
   const [minScoreFilter, setMinScoreFilter] = useState<number>(0);
-  const [sortBy, setSortBy] = useState<"match_desc" | "ats_desc" | "name">("match_desc");
+  const [sortBy, setSortBy] = useState<"match_desc" | "name">("match_desc");
 
   // Bulk actions state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -177,9 +177,6 @@ export default function JobWorkspacePage() {
     }).sort((a, b) => {
       if (sortBy === "match_desc") {
         return (b.scores.match_score.value ?? -1) - (a.scores.match_score.value ?? -1);
-      }
-      if (sortBy === "ats_desc") {
-        return (b.scores.ats_score.value ?? -1) - (a.scores.ats_score.value ?? -1);
       }
       if (sortBy === "name") {
         return (a.candidate.name || "").localeCompare(b.candidate.name || "");
@@ -445,7 +442,7 @@ export default function JobWorkspacePage() {
             </div>
           </div>
           <p className="text-2xl sm:text-3xl font-extrabold text-zinc-900 font-mono">{pipeline.SHORTLISTED ?? 0}</p>
-          <p className="mt-2 text-[11px] text-zinc-500 font-medium border-t border-zinc-100 pt-1.5">Passed ATS threshold</p>
+          <p className="mt-2 text-[11px] text-zinc-500 font-medium border-t border-zinc-100 pt-1.5">Moved forward by HR</p>
         </div>
 
         <div className="cpu-burn-card flex flex-col justify-between cursor-default">
@@ -567,7 +564,7 @@ export default function JobWorkspacePage() {
               onChange={(e) => setMinScoreFilter(Number(e.target.value))}
               className="h-8 rounded-lg border border-zinc-200/80 bg-zinc-50 px-2.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 focus:outline-none"
             >
-              <option value={0}>All Match Scores</option>
+              <option value={0}>All Resume Match Scores</option>
               <option value={80}>≥ 80% Match</option>
               <option value={70}>≥ 70% Match</option>
               <option value={50}>≥ 50% Match</option>
@@ -578,8 +575,7 @@ export default function JobWorkspacePage() {
               onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
               className="h-8 rounded-lg border border-zinc-200/80 bg-zinc-50 px-2.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 focus:outline-none"
             >
-              <option value="match_desc">Sort: Match Score</option>
-              <option value="ats_desc">Sort: ATS Score</option>
+              <option value="match_desc">Sort: Resume Match Score</option>
               <option value="name">Sort: Name</option>
             </select>
           </div>
@@ -634,8 +630,9 @@ export default function JobWorkspacePage() {
                     </th>
                     <th className="px-4 py-3">Candidate</th>
                     <th className="px-4 py-3">Experience</th>
-                    <th className="px-4 py-3">ATS Score</th>
-                    <th className="px-4 py-3">Match Score</th>
+                    <th className="px-4 py-3" title="How closely the resume matches the job description">
+                      Resume Match Score
+                    </th>
                     <th className="px-4 py-3">Stage</th>
                     <th className="px-5 py-3 text-right">Action</th>
                   </tr>
@@ -645,7 +642,6 @@ export default function JobWorkspacePage() {
                     const isSelected = selectedIds.has(app.id);
                     const isBeingDragged = draggedApp?.id === app.id;
                     const matchVal = app.scores.match_score.value;
-                    const atsVal = app.scores.ats_score.value;
                     const expYears = app.candidate.experience_years;
                     const name = app.candidate.name || "Candidate";
                     const initials = name
@@ -703,11 +699,6 @@ export default function JobWorkspacePage() {
                         {/* Experience */}
                         <td className="px-4 py-3.5 text-xs text-zinc-600 font-medium">
                           {expYears !== null && expYears !== undefined ? `${expYears}y exp` : "—"}
-                        </td>
-
-                        {/* ATS Score */}
-                        <td className="px-4 py-3.5 font-mono text-xs font-semibold text-zinc-700">
-                          {atsVal !== null ? `${atsVal}%` : "—"}
                         </td>
 
                         {/* Match Fit Score */}

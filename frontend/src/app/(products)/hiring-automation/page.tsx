@@ -21,7 +21,7 @@ import { StatusPill, type StatusTone } from "@/components/ui/status-pill";
 /* ═══════════════════════════════════════════════════════════
    TYPES
    ═══════════════════════════════════════════════════════════
-   Bulk Upload → Resume Parser → ATS + Email Extraction → Requirement Matching
+   Bulk Upload → Resume Parser → Contact Extraction → Requirement Matching
    → Assignment Generator all call the real backend (/api/v1/hiring/*): actual
    PDF text extraction (PyMuPDF) plus LLM-based structured extraction/scoring
    (Groq-primary, Gemini-fallback — see backend/app/services/hiring_service.py).
@@ -132,7 +132,7 @@ function candidateFromParsed(raw: Record<string, unknown>, index: number): Candi
 const PIPELINE_NODES = [
   { key: "upload", title: "Bulk PDF Upload", shortTitle: "Bulk PDF Upload", desc: "Ingests resumes from HR bulk upload", icon: Upload, live: true },
   { key: "parser", title: "Resume Parser", shortTitle: "Resume Parser", desc: "Extracts structured text & entities", icon: ScanSearch, live: true },
-  { key: "ats", title: "ATS + Email Extraction", shortTitle: "ATS + Email", desc: "Scores resumes, extracts contact info", icon: Mail, live: true },
+  { key: "ats", title: "Contact Extraction", shortTitle: "Contacts", desc: "Extracts email and contact info", icon: Mail, live: true },
   { key: "matching", title: "Requirement Matching", shortTitle: "Requirement Match", desc: "Matches skills to role requirements", icon: Target, live: true },
   { key: "assignment", title: "Assignment Generator", shortTitle: "Assignment Gen", desc: "Drafts a personalized take-home task", icon: ClipboardList, live: true },
   { key: "evaluation", title: "Candidate Evaluation", shortTitle: "Candidate Eval", desc: "Scores submissions & ranks candidates", icon: Award, live: false },
@@ -466,7 +466,7 @@ export default function HiringAutomationPage() {
       return;
     }
 
-    setParsingLog(`ATS engine scored ${ok.length} resume${ok.length === 1 ? "" : "s"} & extracted contact info.`);
+    setParsingLog(`Extracted contact info from ${ok.length} resume${ok.length === 1 ? "" : "s"}.`);
     setCandidates(ok);
     await runNode(2, 500);
     if (myRun !== runId.current) return;
@@ -1363,7 +1363,7 @@ function UploadPanel({
           <Upload className="w-4 h-4 text-blue-600" />
           <h3 className="text-sm font-bold text-zinc-900">Bulk PDF Upload</h3>
         </div>
-        <span className="text-[10px] font-mono text-zinc-400">Sent to the backend for real PDF parsing & ATS scoring</span>
+        <span className="text-[10px] font-mono text-zinc-400">Sent to the backend for real PDF parsing</span>
       </div>
 
       {error && (
@@ -1454,7 +1454,7 @@ function ParsingTicker({ log }: { log: string }) {
    CANDIDATE SPREADSHEET
    ═══════════════════════════════════════════════════════════ */
 
-type SortKey = "name" | "ats" | "experience";
+type SortKey = "name" | "experience";
 
 function SortIcon({ active }: { active: boolean }) {
   return <ArrowUpDown className={`w-3 h-3 ${active ? "text-blue-600" : "text-zinc-300"}`} />;
@@ -1463,8 +1463,8 @@ function SortIcon({ active }: { active: boolean }) {
 function CandidateSpreadsheet({ candidates }: { candidates: Candidate[] }) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
-  const [sortKey, setSortKey] = useState<SortKey>("ats");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [sortKey, setSortKey] = useState<SortKey>("name");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [selected, setSelected] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const pageSize = 5;
@@ -1484,7 +1484,6 @@ function CandidateSpreadsheet({ candidates }: { candidates: Candidate[] }) {
     copy.sort((a, b) => {
       let cmp = 0;
       if (sortKey === "name") cmp = a.name.localeCompare(b.name);
-      else if (sortKey === "ats") cmp = a.ats - b.ats;
       else cmp = a.experience.localeCompare(b.experience);
       return sortDir === "asc" ? cmp : -cmp;
     });
@@ -1508,7 +1507,7 @@ function CandidateSpreadsheet({ candidates }: { candidates: Candidate[] }) {
       <div className="p-5 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-bold text-zinc-900 flex items-center gap-2"><Users className="w-4 h-4 text-blue-600" />Candidate Spreadsheet</h3>
-          <p className="text-[11px] text-zinc-500 mt-0.5">Resume Parser + ATS output, ready for human review</p>
+          <p className="text-[11px] text-zinc-500 mt-0.5">Resume Parser output, ready for human review</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <div className="relative">
@@ -1544,9 +1543,6 @@ function CandidateSpreadsheet({ candidates }: { candidates: Candidate[] }) {
                 <span className="flex items-center gap-1">Candidate Name <SortIcon active={sortKey === "name"} /></span>
               </TableHead>
               <TableHead className="px-3 py-2.5 h-auto font-bold">Email</TableHead>
-              <TableHead className="px-3 py-2.5 h-auto font-bold cursor-pointer select-none" onClick={() => toggleSort("ats")}>
-                <span className="flex items-center gap-1">ATS Score <SortIcon active={sortKey === "ats"} /></span>
-              </TableHead>
               <TableHead className="px-3 py-2.5 h-auto font-bold">Resume Status</TableHead>
               <TableHead className="px-3 py-2.5 h-auto font-bold cursor-pointer select-none" onClick={() => toggleSort("experience")}>
                 <span className="flex items-center gap-1">Experience <SortIcon active={sortKey === "experience"} /></span>
@@ -1569,9 +1565,6 @@ function CandidateSpreadsheet({ candidates }: { candidates: Candidate[] }) {
                   </div>
                 </TableCell>
                 <TableCell className="px-3 py-3 font-mono text-zinc-600">{r.email || "—"}</TableCell>
-                <TableCell className="px-3 py-3">
-                  <span className={`font-mono font-bold px-2 py-0.5 rounded-full border ${r.ats >= 90 ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-blue-50 border-blue-200 text-blue-700"}`}>{r.ats}%</span>
-                </TableCell>
                 <TableCell className="px-3 py-3"><span className="text-emerald-600 font-bold flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" />Parsed</span></TableCell>
                 <TableCell className="px-3 py-3 text-zinc-700">{r.experience}</TableCell>
                 <TableCell className="px-3 py-3">
@@ -1825,8 +1818,7 @@ function EvaluationTable({
                 />
               </TableHead>
               <TableHead className="px-3 py-2.5 h-auto font-bold">Candidate</TableHead>
-              <TableHead className="px-3 py-2.5 h-auto font-bold">ATS</TableHead>
-              <TableHead className="px-3 py-2.5 h-auto font-bold">Match Score</TableHead>
+              <TableHead className="px-3 py-2.5 h-auto font-bold" title="How closely the resume matches the job description">Resume Match Score</TableHead>
               <TableHead className="px-3 py-2.5 h-auto font-bold">Email Status</TableHead>
               <TableHead className="px-3 py-2.5 h-auto font-bold">Reply</TableHead>
               <TableHead className="px-3 py-2.5 h-auto font-bold">Recommendation</TableHead>
@@ -1859,7 +1851,6 @@ function EvaluationTable({
                       <span className="font-bold text-zinc-900">{c.name}</span>
                     </div>
                   </TableCell>
-                  <TableCell className="px-3 py-3 font-mono font-bold text-zinc-700">{c.ats}%</TableCell>
                   <TableCell className="px-3 py-3">
                     <span className="font-mono font-bold px-2 py-0.5 rounded-full border bg-blue-50 border-blue-200 text-blue-700">{c.matchScore ?? "—"}%</span>
                   </TableCell>

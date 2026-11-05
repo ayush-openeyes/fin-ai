@@ -116,6 +116,7 @@ def generate_next_turn(
     max_turns: int = 5,
     resume_context: Optional[str] = None,
     time_budget: Optional[interview_pacing.TimeBudget] = None,
+    custom_questions: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Given the conversation so far, asks the LLM for the interviewer's next
@@ -127,6 +128,9 @@ def generate_next_turn(
     if scripted:
         return {"question": scripted, "is_final": False}
     candidate_turns = interview_opening.counted_answers(history)
+    hr_question = interview_opening.custom_next(history, custom_questions)
+    if hr_question and not (time_budget and interview_pacing.must_close(time_budget, candidate_turns)):
+        return {"question": hr_question, "is_final": False}
     jd_context = f"The role's job description:\n{jd_text.strip()}\n" if jd_text else ""
     resume_ctx = f"The candidate's resume summary:\n{resume_context.strip()}\n" if resume_context else ""
 
@@ -216,6 +220,7 @@ async def stream_next_turn(
     result: Optional[Dict[str, Any]] = None,
     timings: Optional[Dict[str, Any]] = None,
     time_budget: Optional[interview_pacing.TimeBudget] = None,
+    custom_questions: Optional[List[str]] = None,
 ):
     """Async generator of the interviewer's next line as text deltas, straight
     from the provider's token stream. `result` is filled with
@@ -231,6 +236,11 @@ async def stream_next_turn(
         return
     candidate_turns, jd_context, resume_ctx, prompt = _turn_contexts(
         history, role_title, jd_text, max_turns, resume_context)
+    hr_question = interview_opening.custom_next(history, custom_questions)
+    if hr_question and not (time_budget and interview_pacing.must_close(time_budget, candidate_turns)):
+        result.update({"is_final": False, "fallback": False})
+        yield hr_question
+        return
     close = f"begin your reply with {FINAL_MARKER} and then thank them for their time in one or two sentences."
     if time_budget:
         forced_final = interview_pacing.must_close(time_budget, candidate_turns)

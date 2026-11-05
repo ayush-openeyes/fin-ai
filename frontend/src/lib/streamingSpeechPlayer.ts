@@ -26,12 +26,50 @@ export class StreamingSpeechPlayer {
   private resolveDone: ((o: SpeechOutcome) => void) | null = null;
   private safetyTimer: number | null = null;
   private onFirstAudio: (() => void) | null = null;
+  private mixNodes: { dest: MediaStreamAudioDestinationNode; mic: MediaStreamAudioSourceNode } | null = null;
 
   /** Create/resume the AudioContext. Call from a user gesture (e.g. the
    * Start Interview click) so the browser's autoplay policy allows audio. */
   unlock(): void {
     const ctx = this.context();
     if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+  }
+
+  /** One audio track carrying the candidate's microphone and everything this
+   * player speaks, so an interview recording has both sides: the mic track
+   * alone has only the candidate (the interviewer plays through the speakers,
+   * and echo cancellation removes it from the mic). Resolves null when the
+   * audio engine cannot run; the caller then records the mic alone. */
+  async mixWith(mic: MediaStream): Promise<MediaStreamTrack | null> {
+    try {
+      const ctx = this.context();
+      if (typeof ctx.createMediaStreamDestination !== "function" || mic.getAudioTracks().length === 0) return null;
+      if (ctx.state === "suspended") {
+        await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1500))]);
+      }
+      if (ctx.state !== "running") return null;
+      this.endMix();
+      const dest = ctx.createMediaStreamDestination();
+      const micNode = ctx.createMediaStreamSource(mic);
+      micNode.connect(dest);
+      this.analyserNode!.connect(dest);
+      this.mixNodes = { dest, mic: micNode };
+      return dest.stream.getAudioTracks()[0] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Stop feeding the recording mix (the speakers keep playing). */
+  endMix(): void {
+    if (!this.mixNodes) return;
+    const { dest, mic } = this.mixNodes;
+    try {
+      this.analyserNode?.disconnect(dest);
+      mic.disconnect();
+    } catch {}
+    dest.stream.getTracks().forEach((t) => t.stop());
+    this.mixNodes = null;
   }
 
   get analyser(): AnalyserNode | null {

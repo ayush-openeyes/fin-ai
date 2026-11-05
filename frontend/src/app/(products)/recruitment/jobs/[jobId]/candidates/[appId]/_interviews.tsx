@@ -179,6 +179,9 @@ function ScheduleForm({
   const [duration, setDuration] = useState(30);
   const [interviewer, setInterviewer] = useState("");
   const [notes, setNotes] = useState("");
+  // One per line; starts from the questions last used for this job.
+  const [questions, setQuestions] = useState((data.job?.interview_questions ?? []).join("\n"));
+  const questionList = questions.split("\n").map((q) => q.trim()).filter(Boolean);
   const [addToCalendar, setAddToCalendar] = useState(true);
   const [sendEmail, setSendEmail] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -200,6 +203,7 @@ function ScheduleForm({
         duration_minutes: duration,
         interviewer_email: interviewer.trim() || undefined,
         notes: notes.trim() || undefined,
+        custom_questions: mode === "ai_screening" ? questionList.slice(0, 20) : undefined,
         add_to_calendar: addToCalendar,
         send_invite_email: mode === "ai_screening" ? sendEmail : false,
       });
@@ -263,6 +267,27 @@ function ScheduleForm({
           />
         </div>
       </div>
+
+      {mode === "ai_screening" && (
+        <div>
+          <label htmlFor="iv-questions" className={labelCls}>Your interview questions (optional)</label>
+          <textarea
+            id="iv-questions"
+            value={questions}
+            onChange={(e) => setQuestions(e.target.value)}
+            rows={4}
+            placeholder={"One question per line, e.g.\nWhy are you interested in this role?\nWhat is your notice period?"}
+            className={cn(inputCls, "h-auto py-2")}
+          />
+          <p className="mt-1 text-xs text-zinc-500">
+            The AI interviewer asks these word for word, in this order, right after the candidate introduces themselves,
+            then continues with its own questions for the rest of the time.
+            {questionList.length > 0 ? ` ${questionList.length} question${questionList.length === 1 ? "" : "s"}` : ""}
+            {questionList.length > 20 ? " — only the first 20 are used." : questionList.length > 0 ? "." : ""} Saved as
+            the default for this job.
+          </p>
+        </div>
+      )}
 
       <div>
         <label htmlFor="iv-notes" className={labelCls}>Notes for the calendar event (optional)</label>
@@ -359,6 +384,9 @@ function ReportView({ report }: { report: InterviewReport }) {
         <InfoRow label="Scheduled for">{fmtDate(interview.scheduled_at)}</InfoRow>
         <InfoRow label="Type">{MODE_LABEL[interview.mode] || interview.mode}</InfoRow>
         <InfoRow label="Planned duration">{interview.duration_minutes ? `${interview.duration_minutes} min` : "—"}</InfoRow>
+        {interview.custom_questions && interview.custom_questions.length > 0 && (
+          <InfoRow label="Your questions">{`${interview.custom_questions.length} set by HR, asked after the introduction`}</InfoRow>
+        )}
         <InfoRow label="Actual duration">{fmtDuration(session?.duration_sec)}</InfoRow>
       </dl>
 

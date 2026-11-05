@@ -102,7 +102,9 @@ async def lifespan(app: FastAPI):
             "interviews": (
                 ("duration_minutes", "INTEGER"), ("calendar_html_link", "TEXT"),
                 ("status_detail", "TEXT"), ("completed_at", ts_type),
+                ("custom_questions", json_type),
             ),
+            "roles": (("interview_questions", json_type),),
         }
         inspector = _inspect(engine)
         for table, columns in added_columns.items():

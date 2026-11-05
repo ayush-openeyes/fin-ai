@@ -201,6 +201,7 @@ export interface InterviewInfo {
   status_detail: string | null;
   scheduled_at: string | null;
   duration_minutes: number | null;
+  custom_questions?: string[];
   interviewer_email: string | null;
   meet_link: string | null;
   calendar_event_id: string | null;
@@ -285,6 +286,8 @@ export interface JobBrief {
   department: string | null;
   location: string | null;
   status: string;
+  /** HR's questions last used for this job's AI interviews (the form default). */
+  interview_questions?: string[];
 }
 
 export interface Application360 {
@@ -668,6 +671,8 @@ export const scheduleInterview = (
     duration_minutes?: number;
     interviewer_email?: string;
     notes?: string;
+    /** ai_screening: HR's own questions, asked after the introduction. */
+    custom_questions?: string[];
     add_to_calendar?: boolean;
     send_invite_email?: boolean;
   },

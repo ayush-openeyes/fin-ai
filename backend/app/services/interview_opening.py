@@ -84,3 +84,18 @@ def counted_answers(history: List[Turn]) -> int:
         elif seen_intro and turn.get("role") == "candidate":
             count += 1
     return count
+
+
+def custom_next(history: List[Turn], questions: Optional[List[str]]) -> Optional[str]:
+    """HR's next question not asked yet, once the welcome is over: they are
+    asked word for word and in order before the AI's own questions. None when
+    all have been asked (or there are none)."""
+    if not questions or next_line(history) is not None:
+        return None
+    if uses_opening(history) and INTRO not in _questions(history):
+        return None
+    asked = set(_questions(history))
+    for question in questions:
+        if _norm(question) not in asked:
+            return question
+    return None

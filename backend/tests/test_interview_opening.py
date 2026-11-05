@@ -80,3 +80,55 @@ def test_soft_flags_are_capped_hard_flags_are_not():
     assert flag_deduction(glances) == 30  # 15 + 15, however long the interview
     assert flag_deduction([F(type="tab_switch")] * 4) == 20
     assert flag_deduction([F(type="no_face")] * 2 + [F(type="looking_away")] * 5) == 30 + 15
+
+
+# ── HR's own questions ───────────────────────────────────────────────────
+
+HR_QS = ["Why do you want to join us?", "What is your notice period?"]
+
+
+def test_hr_questions_follow_the_introduction_in_order():
+    g = op.greeting("Riya")
+    assert op.custom_next(turns(g, "good"), HR_QS) is None  # still in the welcome
+    after_intro = turns(g, "good", op.READY, "yes", op.INTRO, "I am Riya")
+    assert op.custom_next(after_intro, HR_QS) == HR_QS[0]
+    hist = after_intro + [{"role": "interviewer", "text": HR_QS[0]}, {"role": "candidate", "text": "Growth"}]
+    assert op.custom_next(hist, HR_QS) == HR_QS[1]
+    hist += [{"role": "interviewer", "text": HR_QS[1]}, {"role": "candidate", "text": "30 days"}]
+    assert op.custom_next(hist, HR_QS) is None
+    assert op.custom_next(after_intro, []) is None
+
+
+def test_generator_asks_hr_questions_word_for_word_then_the_llm(monkeypatch):
+    monkeypatch.setattr(interview_service, "generate_json", lambda p, s: {"question": "LLM question?", "is_final": False})
+    after_intro = turns(op.greeting("Riya"), "good", op.READY, "yes", op.INTRO, "I am Riya")
+    r = interview_service.generate_next_turn(after_intro, max_turns=6, custom_questions=HR_QS)
+    assert r == {"question": HR_QS[0], "is_final": False}
+    done = after_intro + [
+        {"role": "interviewer", "text": HR_QS[0]}, {"role": "candidate", "text": "a"},
+        {"role": "interviewer", "text": HR_QS[1]}, {"role": "candidate", "text": "b"},
+    ]
+    assert interview_service.generate_next_turn(done, max_turns=6, custom_questions=HR_QS)["question"] == "LLM question?"
+
+
+def test_time_up_closes_even_with_hr_questions_left(monkeypatch):
+    monkeypatch.setattr(interview_service, "generate_json", lambda p, s: {"question": "Thanks!", "is_final": True})
+    after_intro = turns(op.greeting("Riya"), "good", op.READY, "yes", op.INTRO, "I am Riya")
+    r = interview_service.generate_next_turn(
+        after_intro, custom_questions=HR_QS, time_budget={"duration_minutes": 30, "remaining_seconds": 30}
+    )
+    assert r["is_final"] is True
+
+
+def test_streamed_turn_speaks_the_hr_question(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("LLM must not be called for an HR question")
+
+    monkeypatch.setattr(llm_stream, "stream_text", boom)
+    after_intro = turns(op.greeting("Riya"), "good", op.READY, "yes", op.INTRO, "I am Riya")
+    result = {}
+
+    async def run():
+        return [d async for d in interview_service.stream_next_turn(after_intro, result=result, custom_questions=HR_QS)]
+
+    assert "".join(asyncio.run(run())) == HR_QS[0] and result["is_final"] is False

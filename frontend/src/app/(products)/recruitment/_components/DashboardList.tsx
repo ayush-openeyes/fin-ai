@@ -237,7 +237,7 @@ export function DashboardList({ group, onClose }: { group: DashboardGroup; onClo
                       {m.label} date
                     </th>
                   ))}
-                  <th className="px-3 py-2 font-medium">Match</th>
+                  <th className="px-3 py-2 font-medium" title="How closely the resume matches the job description">Resume Match</th>
                 </tr>
               </thead>
               <tbody className={loading ? "opacity-60" : undefined}>

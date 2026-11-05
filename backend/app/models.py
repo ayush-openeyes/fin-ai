@@ -468,6 +468,8 @@ class Role(Base):
     must_have_skills = Column(JSON, default=list)
     # ── Recruitment-panel fields ──
     status = Column(String, nullable=False, default="draft", server_default="draft", index=True)  # draft | open | closed
+    # The questions last used for this job's AI interviews: the schedule form's default.
+    interview_questions = Column(JSON, nullable=True)
     location = Column(String, nullable=True)
     min_experience_years = Column(Float, nullable=True)
     preferred_skills = Column(JSON, default=list)
@@ -955,6 +957,9 @@ class Interview(Base):
     screening_session_id = Column(String, ForeignKey("screening_sessions.id"), nullable=True, index=True)
     call_record_id = Column(String, ForeignKey("call_records.id"), nullable=True, index=True)
     duration_minutes = Column(Integer, nullable=True)
+    # HR's own questions for an AI interview, asked word for word, in order,
+    # after the candidate's introduction (services/interview_opening.py).
+    custom_questions = Column(JSON, nullable=True)
     calendar_html_link = Column(String, nullable=True)  # the real Google Calendar event page
     # Why a scheduled step didn't happen (e.g. the telephony provider rejected
     # the call) — shown to the recruiter instead of a silent "scheduled".

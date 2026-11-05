@@ -897,7 +897,11 @@ export default function InterviewRoom({
       const uploader = sessionId ? new RecordingUploader(sessionId, "camera", mimeType) : null;
       cameraUploaderRef.current = uploader;
       const keepForAnalysis = behavioralRecordingConsent;
-      const recorder = new MediaRecorder(stream, {
+      // Record both sides: the camera's mic carries only the candidate, so
+      // the interviewer's voice is mixed in (StreamingSpeechPlayer.mixWith).
+      const mixed = await getPlayer().mixWith(stream);
+      const recordStream = mixed ? new MediaStream([...stream.getVideoTracks(), mixed]) : stream;
+      const recorder = new MediaRecorder(recordStream, {
         mimeType,
         videoBitsPerSecond: 500_000,
         audioBitsPerSecond: 64_000,
@@ -914,7 +918,7 @@ export default function InterviewRoom({
     } catch (err) {
       console.warn("[Behavioral recording] could not start", err);
     }
-  }, [sessionId, behavioralRecordingConsent]);
+  }, [sessionId, behavioralRecordingConsent, getPlayer]);
 
   /** Stops the recorder, waits for the final chunk, and uploads the whole
    * interview recording for OCEAN-AI analysis. Fire-and-forget with respect
@@ -925,13 +929,9 @@ export default function InterviewRoom({
   const stopBehavioralRecordingAndUpload = useCallback(async () => {
     const recorder = avRecorderRef.current;
     const stream = avStreamRef.current;
-    if (!recorder || !sessionId) {
+    if (!recorder || !sessionId || recorder.state === "inactive") {
       stream?.getTracks().forEach((t) => t.stop());
-      return;
-    }
-
-    if (recorder.state === "inactive") {
-      stream?.getTracks().forEach((t) => t.stop());
+      playerRef.current?.endMix();
       return;
     }
 
@@ -941,6 +941,7 @@ export default function InterviewRoom({
     recorder.stop();
     await stopped;
     stream?.getTracks().forEach((t) => t.stop());
+    playerRef.current?.endMix();
     avStreamRef.current = null;
     void cameraUploaderRef.current?.finish(true);
 

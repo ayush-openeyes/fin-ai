@@ -194,3 +194,36 @@ def test_turn_route_uses_the_booked_duration(db_factory, monkeypatch):
 
     db = db_factory()
     assert db.get(models.ScreeningSession, sid).transcript[-1]["text"] == "Tell me about a hard bug you fixed."
+
+
+def test_turn_route_asks_the_interviews_hr_questions(db_factory, monkeypatch):
+    from app.services import interview_opening as op
+
+    app = FastAPI()
+    app.include_router(interview_api.router, prefix="/api/v1")
+    app.state.limiter = interview_api.limiter
+
+    def _db():
+        db = db_factory()
+        try:
+            yield db
+        finally:
+            db.close()
+    app.dependency_overrides[get_db] = _db
+
+    history = [
+        {"role": "interviewer", "text": op.greeting("Riya")}, {"role": "candidate", "text": "good"},
+        {"role": "interviewer", "text": op.READY}, {"role": "candidate", "text": "yes"},
+        {"role": "interviewer", "text": op.INTRO}, {"role": "candidate", "text": "I am Riya"},
+    ]
+    db = db_factory()
+    sid = make_interview(db, duration=30, started_minutes_ago=2, transcript=history[:-1])
+    iv = db.query(models.Interview).filter(models.Interview.screening_session_id == sid).one()
+    iv.custom_questions = ["What is your notice period?"]
+    db.commit()
+    db.close()
+    fake_llm(monkeypatch, {"question": "LLM?", "is_final": False})
+
+    r = TestClient(app).post("/api/v1/interview/turn", json={"history": history, "session_id": sid})
+    assert r.status_code == 200, r.text
+    assert r.json()["question"] == "What is your notice period?"
