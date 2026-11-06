@@ -437,3 +437,67 @@ def test_ws_without_stream_flag_keeps_old_contract(ws_env, monkeypatch):
         ws.send_json({"type": "next_turn", "history": []})
         msgs = read_until(ws, "tts_end")
     assert msgs[0]["type"] == "turn_result" and "streamed" not in msgs[0]
+
+
+def test_ws_asks_hr_questions_in_order_through_the_streaming_path(ws_env, monkeypatch):
+    """The live interview's path: WebSocket + streamed turn + sentence chunker
+    + TTS. HR's questions (one of two sentences, one with a number the output
+    guardrail redacts) are spoken word for word, in order, each once, and the
+    LLM only takes over after the last one."""
+    from datetime import datetime, timezone
+
+    from app.services import interview_opening as op
+
+    client, Session = ws_env
+    hr_qs = [
+        "Tell me about your last project. What was your role in it?",
+        "Please confirm the reference 4111 1111 1111 1111 from your form.",
+        "What is your notice period?",
+    ]
+    db = Session()
+    job = models.Role(id=str(uuid.uuid4()), title=f"QA {uuid.uuid4().hex[:6]}", status="open")
+    cand = models.Candidate(id=str(uuid.uuid4()), name="Riya Popat", email="r@x.com")
+    db.add_all([job, cand]); db.flush()
+    appl = models.Application(id=str(uuid.uuid4()), candidate_id=cand.id, job_id=job.id, stage="SHORTLISTED")
+    sid = str(uuid.uuid4())
+    greeting = op.greeting("Riya")
+    db.add_all([appl, models.ScreeningSession(id=sid, email="r@x.com", role_title=job.title, status="in_progress",
+                                              started_at=datetime.now(timezone.utc),
+                                              transcript=[{"role": "interviewer", "text": greeting}])])
+    db.flush()
+    db.add(models.Interview(id=str(uuid.uuid4()), application_id=appl.id, candidate_id=cand.id, job_id=job.id,
+                            mode="ai_screening", duration_minutes=30, screening_session_id=sid,
+                            status="scheduled", custom_questions=hr_qs))
+    db.commit(); db.close()
+
+    llm_calls = []
+
+    async def fake_stream(prompt, system, timings=None, langfuse_trace_id=None):
+        llm_calls.append(prompt)
+        for tok in feed_tokens("Thanks. Tell me about a tricky bug you fixed."):
+            yield tok
+    monkeypatch.setattr(llm_stream, "stream_text", fake_stream)
+
+    history = [{"role": "interviewer", "text": greeting}]
+    replies = ["Good, thanks.", "Yes, ready.", "I'm Riya, a QA engineer.", "A payments app; I led testing.",
+               "Confirmed.", "30 days."]
+    asked = []
+    with client.websocket_connect(f"/api/v1/interview/ws/{sid}") as ws:
+        for reply in replies:
+            history.append({"role": "candidate", "text": reply})
+            ws.send_json({"type": "next_turn", "stream_llm": True, "history": history})
+            msgs = read_until(ws, "tts_end")
+            result = next(m for m in msgs if m["type"] == "turn_result")
+            assert not result["interrupted"] and result["is_final"] is False
+            asked.append(result["question"])
+            history.append({"role": "interviewer", "text": result["question"]})
+
+    assert asked[:3] == [op.READY, op.INTRO, hr_qs[0]]
+    from app.services.guardrails import check_output
+
+    assert asked[3] == check_output(hr_qs[1]).text != hr_qs[1]  # redacted by the guardrail, still asked once
+    assert asked[4] == hr_qs[2]
+    assert asked[5] == "Thanks. Tell me about a tricky bug you fixed."  # the LLM, only now
+    assert len(llm_calls) == 1
+    stored = Session().get(models.ScreeningSession, sid).transcript
+    assert [t["text"] for t in stored if t["role"] == "interviewer"] == [greeting] + asked

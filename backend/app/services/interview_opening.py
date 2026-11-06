@@ -96,6 +96,15 @@ def custom_next(history: List[Turn], questions: Optional[List[str]]) -> Optional
         return None
     asked = set(_questions(history))
     for question in questions:
-        if _norm(question) not in asked:
+        # Every interviewer line passes the output guardrail before it is
+        # spoken and recorded; a question it redacted (a long number, say)
+        # must still count as asked, or it would be repeated forever.
+        if _norm(question) not in asked and _norm(_spoken(question)) not in asked:
             return question
     return None
+
+
+def _spoken(text: str) -> str:
+    from .guardrails import check_output
+
+    return check_output(text).text
