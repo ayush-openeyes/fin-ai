@@ -345,3 +345,70 @@ def test_missing_subscores_are_not_invented(monkeypatch):
     assert out["relevance_score"] is None and out["confidence_score"] is None
     assert out["overall_score"] is None
     assert out["recommendation"] == "Review Needed"
+
+
+def test_end_to_end_custom_questions_welcome_and_qa_report(env, monkeypatch):
+    """Schedule an AI interview with HR's own questions, run the whole
+    conversation through the API (welcome -> introduction -> HR's questions
+    in order -> the AI's own question), evaluate it, and read the recruiter's
+    report: every question is there with its answer."""
+    from app.services import interview_opening as op, interview_service
+
+    _stub_calendar(monkeypatch, {"status": "skipped"})
+    monkeypatch.setattr(email_service, "send_invite_email", lambda *a, **k: True)
+    c = env["client"]
+    r = c.post(f"/api/v1/recruitment/applications/{env['app_id']}/interviews", json={
+        "mode": "ai_screening", "scheduled_at": _when(1), "duration_minutes": 30,
+        "custom_questions": ["  Why do you want to join us? ", "What is your notice period?", "Why do you want to join us?", ""],
+    })
+    assert r.status_code == 200, r.text
+    iv = r.json()["interview"]
+    hr_qs = ["Why do you want to join us?", "What is your notice period?"]
+    assert iv["custom_questions"] == hr_qs  # trimmed, de-duplicated, blanks dropped
+    # Saved as the job's default for the next interview's form.
+    view = c.get(f"/api/v1/recruitment/applications/{env['app_id']}/360").json()
+    assert view["job"]["interview_questions"] == hr_qs
+
+    sid = iv["screening_session_id"]
+    greeting = op.greeting("Test Candidate")
+    s = env["Session"]()
+    interview_transcript.record_start(s, sid, greeting)  # what /screening/start does
+    s.close()
+    # The LLM only ever answers after HR's questions.
+    llm_calls = []
+
+    def fake_llm(prompt, system):
+        llm_calls.append(prompt)
+        return {"question": "Tell me about a hard bug you fixed.", "is_final": False}
+
+    monkeypatch.setattr(interview_service, "generate_json", fake_llm)
+
+    h = [{"role": "interviewer", "text": greeting}]
+    answers = ["I'm good, thanks!", "Yes, I'm ready.", "I'm a backend developer with 4 years in Python.",
+               "I like your product.", "30 days."]
+    expected = [op.READY, op.INTRO, hr_qs[0], hr_qs[1], "Tell me about a hard bug you fixed."]
+    for answer, want in zip(answers, expected):
+        h.append({"role": "candidate", "text": answer})
+        r = c.post("/api/v1/interview/turn", json={"history": h, "session_id": sid})
+        assert r.status_code == 200, r.text
+        assert r.json()["question"] == want and r.json()["is_final"] is False
+        h.append({"role": "interviewer", "text": want})
+    assert len(llm_calls) == 1  # welcome and HR's questions never reach the LLM
+    h.append({"role": "candidate", "text": "A race condition in billing."})
+
+    monkeypatch.setattr(interview_api, "generate_evaluation", lambda history, *a, **k: {
+        "communication_score": 80, "relevance_score": 75, "confidence_score": 70, "overall_score": 76,
+        "recommendation": "Hire", "summary": "Clear answers.", "strengths": [], "areas_for_improvement": [],
+        "matched_skills": [], "missing_skills": []})
+    r = c.post("/api/v1/interview/evaluate", json={"history": h, "session_id": sid, "role_title": "Backend Engineer"})
+    assert r.status_code == 200, r.text
+
+    rep = c.get(f"/api/v1/recruitment/applications/{env['app_id']}/interviews/{iv['id']}/report").json()
+    assert rep["transcript_verified"] is True
+    t = rep["transcript"]
+    questions = [x["text"] for x in t if x["role"] == "interviewer"]
+    assert questions == [greeting] + expected  # every question kept, in order
+    # Each question is followed by its answer (what the Q&A report pairs up).
+    pairs = [(t[i]["text"], t[i + 1]["text"]) for i in range(0, len(t) - 1, 2)]
+    assert (hr_qs[1], "30 days.") in pairs
+    assert all(t[i]["role"] == "interviewer" and t[i + 1]["role"] == "candidate" for i in range(0, len(t) - 1, 2))
