@@ -323,6 +323,16 @@ export default function InterviewRoom({
   }, [reportReady]);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const emptyAnswerStreakRef = useRef(0);
+  // A microphone that delivers pure digital silence (muted in the system, the
+  // wrong input selected, another app holding it) used to look like "the AI
+  // doesn't respond": every answer was empty. The loudest moment of each
+  // listening window is measured at full precision to tell that apart from a
+  // quiet room, and the candidate is told and can pick another microphone.
+  const micPeakRef = useRef(0);
+  const [micSilent, setMicSilent] = useState(false);
+  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
+  const micIdRef = useRef("");
+  const [micId, setMicId] = useState("");
 
   const vadRafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -451,6 +461,8 @@ export default function InterviewRoom({
     analyser.fftSize = 512;
     source.connect(analyser);
     const data = new Uint8Array(analyser.fftSize);
+    const floatData = new Float32Array(analyser.fftSize);
+    micPeakRef.current = 0;
 
     recordingStartedAtRef.current = Date.now();
     hasSpokenRef.current = false;
@@ -466,6 +478,13 @@ export default function InterviewRoom({
       }
       const rms = Math.sqrt(sumSquares / data.length);
       const now = Date.now();
+      // 8-bit samples round a quiet room down to 0; floats keep it (~-50 dB),
+      // so only a truly dead input stays at 0 here.
+      analyser.getFloatTimeDomainData(floatData);
+      for (let i = 0; i < floatData.length; i++) {
+        const v = Math.abs(floatData[i]);
+        if (v > micPeakRef.current) micPeakRef.current = v;
+      }
 
       if (now - lastUiUpdate > 100) {
         lastUiUpdate = now;
@@ -1117,7 +1136,9 @@ export default function InterviewRoom({
     if (phase !== "listening") return;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: micIdRef.current ? { deviceId: { exact: micIdRef.current } } : true,
+      });
       micStreamRef.current = stream;
       const recorder = new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
@@ -1132,8 +1153,22 @@ export default function InterviewRoom({
         speechEndAtRef.current ??= Date.now();
         // Read before stopVadLoop: the answer's length sets the STT timeout.
         const clipMs = recordingStartedAtRef.current ? Date.now() - recordingStartedAtRef.current : 0;
+        const track = stream.getAudioTracks()[0];
+        const deadMic = micPeakRef.current < 0.0003 || track?.muted || track?.readyState === "ended";
         stream.getTracks().forEach((t) => t.stop());
         stopVadLoop();
+        if (deadMic && !endedRef.current) {
+          // Not "Sorry, I didn't catch that": nothing reached us at all.
+          emptyAnswerStreakRef.current = 0;
+          setMicSilent(true);
+          setPhase("thinking");
+          navigator.mediaDevices
+            .enumerateDevices()
+            .then((all) => setMicDevices(all.filter((d) => d.kind === "audioinput")))
+            .catch(() => {});
+          await speak("I can't hear you. Please check your microphone, then press Try again.");
+          return;
+        }
         setPhase("transcribing");
         try {
           const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
@@ -1765,6 +1800,52 @@ export default function InterviewRoom({
       {errorMessage && (
         <div className="mx-4 mt-3 flex items-center gap-2 rounded-xl border border-red-400/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-200 sm:mx-6">
           <AlertTriangle className="h-4 w-4 shrink-0" /> {errorMessage}
+        </div>
+      )}
+
+      {micSilent && (
+        <div
+          role="alert"
+          className="mx-4 mt-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100 sm:mx-6"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0" /> We can&rsquo;t hear your microphone
+          </div>
+          <p className="mt-1 text-[13px] text-amber-100/90">
+            No sound is reaching the interview. Check that your microphone isn&rsquo;t muted (keyboard or headset
+            mute button), that no other app such as Teams or Zoom is using it, and that the right microphone is chosen
+            below. The interview is paused until you continue.
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {micDevices.length > 0 && (
+              <select
+                aria-label="Microphone"
+                value={micId}
+                onChange={(e) => {
+                  setMicId(e.target.value);
+                  micIdRef.current = e.target.value;
+                }}
+                className="h-9 max-w-xs rounded-lg border border-white/15 bg-zinc-900 px-2 text-[13px] text-white"
+              >
+                <option value="">Default microphone</option>
+                {micDevices.map((d, i) => (
+                  <option key={d.deviceId || i} value={d.deviceId}>
+                    {d.label || `Microphone ${i + 1}`}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMicSilent(false);
+                setPhase("listening");
+              }}
+              className="inline-flex h-9 items-center rounded-lg bg-amber-400 px-3 text-[13px] font-semibold text-zinc-900 hover:bg-amber-300"
+            >
+              Try again
+            </button>
+          </div>
         </div>
       )}
 
