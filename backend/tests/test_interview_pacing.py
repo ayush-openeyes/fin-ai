@@ -227,3 +227,76 @@ def test_turn_route_asks_the_interviews_hr_questions(db_factory, monkeypatch):
     r = TestClient(app).post("/api/v1/interview/turn", json={"history": history, "session_id": sid})
     assert r.status_code == 200, r.text
     assert r.json()["question"] == "What is your notice period?"
+
+
+def test_invite_session_without_interview_row_uses_its_own_duration_and_questions(db_factory, monkeypatch):
+    """A Screening Agent invite has no Interview row: its session carries the
+    booked length and HR's questions, and the interview uses them."""
+    from app.services import interview_opening as op
+
+    db = db_factory()
+    sid = "invite-" + uuid.uuid4().hex[:8]
+    greeting = op.greeting("Riya")
+    db.add(models.ScreeningSession(
+        id=sid, email="r@x.com", role_title="QA", status="in_progress",
+        started_at=datetime.now(timezone.utc) - timedelta(minutes=4),
+        transcript=[{"role": "interviewer", "text": greeting}],
+        duration_minutes=45, custom_questions=["What is your notice period?"],
+    ))
+    db.commit()
+    b = interview_pacing.time_budget(db, sid)
+    assert b["duration_minutes"] == 45 and 40 * 60 < b["remaining_seconds"] <= 41 * 60
+    assert interview_pacing.custom_questions(db, sid) == ["What is your notice period?"]
+    db.close()
+
+    app = FastAPI()
+    app.include_router(interview_api.router, prefix="/api/v1")
+    app.state.limiter = interview_api.limiter
+
+    def _db():
+        s = db_factory()
+        try:
+            yield s
+        finally:
+            s.close()
+    app.dependency_overrides[get_db] = _db
+    fake_llm(monkeypatch, {"question": "LLM?", "is_final": False})
+    c = TestClient(app)
+    h = [{"role": "interviewer", "text": greeting}]
+    for answer, want in [("good", op.READY), ("yes", op.INTRO), ("I am Riya", "What is your notice period?"), ("30 days", "LLM?")]:
+        h.append({"role": "candidate", "text": answer})
+        r = c.post("/api/v1/interview/turn", json={"history": h, "session_id": sid})
+        assert r.status_code == 200, r.text
+        assert r.json()["question"] == want
+        assert r.json()["time_budget"]["duration_minutes"] == 45
+        h.append({"role": "interviewer", "text": want})
+
+
+def test_invite_endpoint_saves_duration_and_questions(db_factory, monkeypatch):
+    from app.api import deps, screening as screening_api
+    from app.models import HR_ADMIN, User
+
+    app = FastAPI()
+    app.include_router(screening_api.router, prefix="/api/v1")
+
+    def _db():
+        s = db_factory()
+        try:
+            yield s
+        finally:
+            s.close()
+    app.dependency_overrides[get_db] = _db
+    app.dependency_overrides[deps.get_current_user] = lambda: User(id="u1", email="hr@x.com", role=HR_ADMIN, name="HR")
+    monkeypatch.setattr(screening_api, "send_invite_email", lambda *a, **k: True)
+    r = TestClient(app).post("/api/v1/screening/invite", json={
+        "email": "cand@example.com", "role_title": "QA Engineer", "duration_minutes": 45,
+        "custom_questions": ["  Why us? ", "Notice period?", "Why us?", ""],
+    })
+    assert r.status_code == 200, r.text
+    s = db_factory().get(models.ScreeningSession, r.json()["session_id"])
+    assert s.duration_minutes == 45 and s.custom_questions == ["Why us?", "Notice period?"]
+    # Older clients sending neither still work.
+    r = TestClient(app).post("/api/v1/screening/invite", json={"email": "c2@example.com", "role_title": "QA"})
+    assert r.status_code == 200
+    s = db_factory().get(models.ScreeningSession, r.json()["session_id"])
+    assert s.duration_minutes is None and not s.custom_questions

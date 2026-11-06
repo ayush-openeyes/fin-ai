@@ -334,3 +334,37 @@ def test_snapshot_without_screen_sharing_is_unchanged(bridge_on, db_factory):
     snap = relay.snapshot(db, db.get(models.Application, app.id))
     assert snap["screening"]["screen_integrity"] is None
     assert set(snap["screening"]) == {"status", "verdict", "score", "screen_integrity"}
+
+
+def test_gemini_vision_uses_v1beta_and_groq_fallback_is_throttled(monkeypatch):
+    """Gemini vision needs API v1beta (v1 rejects system instructions), and the
+    Groq fallback - the interviewer's provider - runs at most once a minute."""
+    import time
+    from types import SimpleNamespace
+
+    client = sm._gemini_vision_client("test-key")
+    assert client._api_client._http_options.api_version == "v1beta"
+
+    calls = []
+    monkeypatch.setattr(sm, "_groq_next_allowed", 0.0)
+    from app.services import key_manager as km
+
+    monkeypatch.setattr(km.key_manager, "get_next_key", lambda provider: SimpleNamespace(api_key="k"))
+
+    class Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"choices": [{"message": {"content": '{"cheating": false, "category": "none"}'}}]}
+
+    import requests
+    monkeypatch.setattr(requests, "post", lambda *a, **k: calls.append(1) or Resp())
+    sm._groq(b"jpeg", "")
+    try:
+        sm._groq(b"jpeg", "")
+        raise AssertionError("second Groq call within a minute should be refused")
+    except RuntimeError as exc:
+        assert "rate-limited" in str(exc)
+    assert len(calls) == 1
+    monkeypatch.setattr(sm, "_groq_next_allowed", time.monotonic() - 1)
+    sm._groq(b"jpeg", "")
+    assert len(calls) == 2

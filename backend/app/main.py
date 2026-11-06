@@ -94,7 +94,10 @@ async def lifespan(app: FastAPI):
         ts_type = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
         added_columns = {
             "candidates": (("summary", "TEXT"), ("work_history", json_type)),
-            "screening_sessions": (("transcript", json_type), ("started_at", ts_type), ("completed_at", ts_type)),
+            "screening_sessions": (
+                ("transcript", json_type), ("started_at", ts_type), ("completed_at", ts_type),
+                ("duration_minutes", "INTEGER"), ("custom_questions", json_type),
+            ),
             "applications": (
                 ("ingenium_stage", "TEXT"), ("evaluation_at", ts_type), ("offer_at", ts_type),
                 ("hire_at", ts_type), ("joined_at", ts_type),

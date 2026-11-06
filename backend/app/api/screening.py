@@ -1,10 +1,10 @@
 import os
 import uuid
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -123,6 +123,20 @@ class InviteRequest(BaseModel):
     email: EmailStr
     role_title: str
     jd_text: Optional[str] = None
+    # The interview's length (it runs until the time is used) and HR's own
+    # questions, asked after the introduction - as for a scheduled interview.
+    duration_minutes: Optional[int] = Field(None, ge=10, le=240)
+    custom_questions: List[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("custom_questions")
+    @classmethod
+    def _clean_questions(cls, value: List[str]) -> List[str]:
+        out: List[str] = []
+        for q in value:
+            q = " ".join((q or "").split())[:500]
+            if q and q not in out:
+                out.append(q)
+        return out
 
 
 class InviteResponse(BaseModel):
@@ -144,6 +158,8 @@ def invite_candidate(payload: InviteRequest, db: Session = Depends(get_db), user
         role_title=payload.role_title.strip(),
         jd_text=payload.jd_text,
         status="invited",
+        duration_minutes=payload.duration_minutes,
+        custom_questions=payload.custom_questions or None,
     )
     db.add(session)
     db.commit()

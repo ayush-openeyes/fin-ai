@@ -225,6 +225,10 @@ export default function InterviewRoom({
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteEmailError, setInviteEmailError] = useState<string | null>(null);
+  // The invited interview's length and HR's own questions (as when scheduling
+  // from Recruitment): it runs for the time chosen and asks these first.
+  const [inviteDuration, setInviteDuration] = useState(30);
+  const [inviteQuestions, setInviteQuestions] = useState("");
   const [inviteSending, setInviteSending] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -1374,7 +1378,17 @@ export default function InterviewRoom({
       const res = await fetchWithRetry(`${API_URL}/api/v1/screening/invite`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-        body: JSON.stringify({ email: inviteEmail, role_title: roleTitle, jd_text: jdText || null }),
+        body: JSON.stringify({
+          email: inviteEmail,
+          role_title: roleTitle,
+          jd_text: jdText || null,
+          duration_minutes: inviteDuration,
+          custom_questions: inviteQuestions
+            .split("\n")
+            .map((q) => q.trim())
+            .filter(Boolean)
+            .slice(0, 20),
+        }),
       });
       const data = await res.json();
       setToast({
@@ -1392,7 +1406,7 @@ export default function InterviewRoom({
     } finally {
       setInviteSending(false);
     }
-  }, [inviteEmail, roleTitle, jdText]);
+  }, [inviteEmail, roleTitle, jdText, inviteDuration, inviteQuestions]);
 
   const isLive = proctoring.status === "live";
   const canEditSetup = phase === "setup";
@@ -1452,6 +1466,19 @@ export default function InterviewRoom({
                   />
                   {inviteEmailError && <span className="mt-1 block text-[11px] text-red-500">{inviteEmailError}</span>}
                 </label>
+                <label className="block w-full sm:w-36">
+                  <span className="text-[11px] font-semibold text-zinc-500 mb-1 block">Duration</span>
+                  <select
+                    aria-label="Interview duration"
+                    value={inviteDuration}
+                    onChange={(e) => setInviteDuration(Number(e.target.value))}
+                    className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm outline-none focus:border-blue-400 bg-white"
+                  >
+                    {[15, 30, 45, 60].map((m) => (
+                      <option key={m} value={m}>{m} minutes</option>
+                    ))}
+                  </select>
+                </label>
                 <button
                   onClick={submitInvite}
                   disabled={inviteSending}
@@ -1460,6 +1487,23 @@ export default function InterviewRoom({
                   {inviteSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                   Send Invite
                 </button>
+              </div>
+              <div className="px-4 pb-4 sm:px-5 sm:pb-5">
+                <label className="block">
+                  <span className="text-[11px] font-semibold text-zinc-500 mb-1 block">Your interview questions (optional)</span>
+                  <textarea
+                    aria-label="Your interview questions"
+                    value={inviteQuestions}
+                    onChange={(e) => setInviteQuestions(e.target.value)}
+                    rows={3}
+                    placeholder={"One question per line, e.g.\nWhy are you interested in this role?\nWhat is your notice period?"}
+                    className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm outline-none focus:border-blue-400 bg-white"
+                  />
+                  <span className="mt-1 block text-[11px] text-zinc-500">
+                    Asked word for word, in this order, right after the candidate introduces themselves; the AI then
+                    continues with its own questions until the time is up.
+                  </span>
+                </label>
               </div>
             </motion.div>
           )}

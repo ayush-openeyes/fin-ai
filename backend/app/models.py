@@ -174,6 +174,10 @@ class ScreeningSession(Base):
     transcript = Column(JSON, nullable=True)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    # Set by a Screening Agent invite (a Recruitment interview keeps these on
+    # its Interview row): the booked length and HR's own questions.
+    duration_minutes = Column(Integer, nullable=True)
+    custom_questions = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 

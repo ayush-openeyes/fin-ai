@@ -168,16 +168,39 @@ def parse_verdict(text: str) -> Dict[str, Any]:
     }
 
 
+# The google-genai SDK defaults to API v1, which rejects system instructions
+# ("Developer instruction is not enabled for api version v1"), so every screen
+# check failed and fell through to Groq. Vision checks use their own v1beta
+# client; the shared text client is left as it is.
+_vision_clients: Dict[str, Any] = {}
+
+
+def _gemini_vision_client(api_key: str):
+    if api_key not in _vision_clients:
+        from google import genai
+        from google.genai import types
+
+        _vision_clients[api_key] = genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version="v1beta"))
+    return _vision_clients[api_key]
+
+
+# Groq is the AI interviewer's own provider. As a screen-check fallback every
+# 10 s per interview it ran the shared key into 429 cooldowns, delaying the
+# interviewer's replies, so it is used at most once a minute across all
+# interviews; OCR covers the rest.
+GROQ_FALLBACK_MIN_INTERVAL_SECONDS = 60
+_groq_next_allowed = 0.0
+
+
 def _gemini(jpeg: bytes, context: str) -> Tuple[Dict[str, Any], str]:
     from google.genai import types
 
     from .key_manager import is_rate_limit_error, key_manager
-    from .llm_service import _get_gemini_client
 
     key = key_manager.get_next_key("gemini")
     if key is None:
         raise RuntimeError("no Gemini key available")
-    client = _get_gemini_client(key.api_key)
+    client = _gemini_vision_client(key.api_key)
     last: Exception | None = None
     for model in GEMINI_VISION_MODELS:
         try:
@@ -197,10 +220,17 @@ def _gemini(jpeg: bytes, context: str) -> Tuple[Dict[str, Any], str]:
 
 
 def _groq(jpeg: bytes, context: str) -> Tuple[Dict[str, Any], str]:
+    import time
+
     import requests
 
     from .key_manager import key_manager
 
+    global _groq_next_allowed
+    now = time.monotonic()
+    if now < _groq_next_allowed:
+        raise RuntimeError("Groq screen-check fallback is rate-limited (kept free for the interviewer)")
+    _groq_next_allowed = now + GROQ_FALLBACK_MIN_INTERVAL_SECONDS
     key = key_manager.get_next_key("groq")
     if key is None:
         raise RuntimeError("no Groq key available")

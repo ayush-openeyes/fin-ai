@@ -39,15 +39,16 @@ def time_budget(db: Session, session_id: Optional[str]) -> Optional[TimeBudget]:
         .order_by(models.Interview.created_at.desc())
         .first()
     )
-    if not iv or not iv.duration_minutes or iv.duration_minutes <= 0:
+    duration = iv.duration_minutes if iv and iv.duration_minutes else session.duration_minutes
+    if not duration or duration <= 0:
         return None
     started = session.started_at
     if started.tzinfo is None:  # SQLite hands back naive datetimes
         started = started.replace(tzinfo=timezone.utc)
     elapsed = (datetime.now(timezone.utc) - started).total_seconds()
     return {
-        "duration_minutes": int(iv.duration_minutes),
-        "remaining_seconds": max(0.0, iv.duration_minutes * 60 - elapsed),
+        "duration_minutes": int(duration),
+        "remaining_seconds": max(0.0, duration * 60 - elapsed),
     }
 
 
@@ -86,4 +87,8 @@ def custom_questions(db: Session, session_id: Optional[str]) -> list:
         .order_by(models.Interview.created_at.desc())
         .first()
     )
-    return [q for q in (iv.custom_questions or []) if isinstance(q, str) and q.strip()] if iv else []
+    questions = iv.custom_questions if iv and iv.custom_questions else None
+    if questions is None:
+        session = db.get(models.ScreeningSession, session_id)
+        questions = session.custom_questions if session else None
+    return [q for q in (questions or []) if isinstance(q, str) and q.strip()]
