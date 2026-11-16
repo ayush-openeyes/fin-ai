@@ -335,7 +335,16 @@ export default function InterviewRoom({
   // listening window is measured at full precision to tell that apart from a
   // quiet room, and the candidate is told and can pick another microphone.
   const micPeakRef = useRef(0);
-  const [micSilent, setMicSilent] = useState(false);
+  // false, or why the interview is paused: "silent" (no sound reaches us) or
+  // "muted" (the computer itself has muted the microphone: mic-mute key,
+  // Windows sound settings, or another app holding it - seen in real
+  // interviews as a track the browser reports muted while enabled).
+  const [micSilent, setMicSilent] = useState<false | "silent" | "muted">(false);
+  const micSilentRef = useRef<false | "silent" | "muted">(false);
+  useEffect(() => {
+    micSilentRef.current = micSilent;
+  }, [micSilent]);
+  const [micMutedNow, setMicMutedNow] = useState(false);
   const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
   const micIdRef = useRef("");
   const [micId, setMicId] = useState("");
@@ -343,6 +352,13 @@ export default function InterviewRoom({
   // it (answers, recording, speaker monitor, barge-in) gets a copy. Opening
   // the device five times with differing settings (auto-gain on in some, off
   // in others) is a known way to get silence from some Windows drivers.
+  // Pre-interview microphone check state (setup screen); declared before getMic, which re-runs the check on unmute.
+  const [micCheck, setMicCheck] = useState<"idle" | "listening" | "heard" | "silent" | "muted" | "blocked">("idle");
+  const micCheckRef = useRef(micCheck);
+  useEffect(() => {
+    micCheckRef.current = micCheck;
+  }, [micCheck]);
+  const runMicCheckRef = useRef<() => Promise<void>>(async () => {});
   const sharedMicRef = useRef<MediaStream | null>(null);
   const getMic = useCallback(async (): Promise<MediaStream> => {
     const live = sharedMicRef.current;
@@ -352,6 +368,21 @@ export default function InterviewRoom({
       audio: micIdRef.current ? { ...base, deviceId: { exact: micIdRef.current } } : base,
     });
     sharedMicRef.current = stream;
+    // The system can mute or unmute the device at any time (the mic-mute
+    // key). Show it at once, and carry on by ourselves when it comes back.
+    const track = stream.getAudioTracks()[0];
+    if (track) {
+      setMicMutedNow(track.muted);
+      track.addEventListener("mute", () => setMicMutedNow(true));
+      track.addEventListener("unmute", () => {
+        setMicMutedNow(false);
+        if (micSilentRef.current) {
+          setMicSilent(false);
+          setPhase("listening");
+        }
+        if (micCheckRef.current === "muted") void runMicCheckRef.current();
+      });
+    }
     return stream.clone();
   }, []);
   const releaseMic = useCallback(() => {
@@ -359,7 +390,6 @@ export default function InterviewRoom({
     sharedMicRef.current = null;
   }, []);
   // Pre-interview microphone check (setup screen).
-  const [micCheck, setMicCheck] = useState<"idle" | "listening" | "heard" | "silent" | "blocked">("idle");
   const [micCheckLevel, setMicCheckLevel] = useState(0);
   const [skipMicCheck, setSkipMicCheck] = useState(false);
 
@@ -1213,13 +1243,17 @@ export default function InterviewRoom({
     const data = new Float32Array(analyser.fftSize);
     let peak = 0;
     const started = Date.now();
-    const done = (result: "heard" | "silent") => {
+    const track = stream.getAudioTracks()[0];
+    const done = (result: "heard" | "silent" | "muted") => {
       stream.getTracks().forEach((t) => t.stop());
       void ctx.close().catch(() => {});
       setMicCheck(result);
-      if (result === "silent") void reportMic(stream.getAudioTracks()[0], peak);
+      if (result !== "heard") void reportMic(track, peak);
     };
     const tick = () => {
+      // Muted by the computer: say so at once (and the check re-runs by
+      // itself on unmute, see getMic).
+      if (track?.muted && Date.now() - started > 600) return done("muted");
       analyser.getFloatTimeDomainData(data);
       let frame = 0;
       for (let i = 0; i < data.length; i++) frame = Math.max(frame, Math.abs(data[i]));
@@ -1231,6 +1265,9 @@ export default function InterviewRoom({
     };
     tick();
   }, [getMic, releaseMic, reportMic]);
+  useEffect(() => {
+    runMicCheckRef.current = runMicCheck;
+  }, [runMicCheck]);
 
   /** Hands-free turn: opens the mic the instant we're "listening" and lets
    * voice-activity detection decide when the answer is done. */
@@ -1261,13 +1298,18 @@ export default function InterviewRoom({
           // Not "Sorry, I didn't catch that": nothing reached us at all.
           emptyAnswerStreakRef.current = 0;
           void reportMic(track, micPeakRef.current);
-          setMicSilent(true);
+          const muted = Boolean(track?.muted || sharedMicRef.current?.getAudioTracks()[0]?.muted);
+          setMicSilent(muted ? "muted" : "silent");
           setPhase("thinking");
           navigator.mediaDevices
             .enumerateDevices()
             .then((all) => setMicDevices(all.filter((d) => d.kind === "audioinput")))
             .catch(() => {});
-          await speak("I can't hear you. Please check your microphone, then press Try again.");
+          await speak(
+            muted
+              ? "Your microphone is muted on your computer. Please unmute it and we will continue automatically."
+              : "I can't hear you. Please check your microphone, then press Try again.",
+          );
           return;
         }
         setPhase("transcribing");
@@ -1694,7 +1736,7 @@ export default function InterviewRoom({
             className={cn(
               "rounded-xl border p-3",
               micCheck === "heard" ? "border-emerald-200 bg-emerald-50/60"
-                : micCheck === "silent" || micCheck === "blocked" ? "border-amber-300 bg-amber-50"
+                : micCheck === "silent" || micCheck === "muted" || micCheck === "blocked" ? "border-amber-300 bg-amber-50"
                 : "border-zinc-200 bg-zinc-50/60",
             )}
           >
@@ -1725,12 +1767,22 @@ export default function InterviewRoom({
                 The browser blocked the microphone. Click the lock icon in the address bar, allow the microphone, then test again.
               </p>
             )}
-            {micCheck === "silent" && (
+            {micCheck === "muted" && (
+              <p className="mt-1 text-[11px] text-amber-900">
+                <strong>Your microphone is muted on your computer.</strong> Press the microphone-mute key on your
+                keyboard (often F4, or a key with a crossed-out microphone &mdash; its light turns off when the mic is
+                on), or turn the microphone on in Windows Settings &rarr; System &rarr; Sound &rarr; Input. We&rsquo;ll
+                re-check automatically as soon as it&rsquo;s unmuted.
+              </p>
+            )}
+            {(micCheck === "silent" || micCheck === "muted") && (
               <div className="mt-1 space-y-2 text-[11px] text-amber-900">
+                {micCheck === "silent" && (
                 <p>
                   No sound is reaching us. Check your microphone isn&rsquo;t muted (keyboard, headset or Windows sound
                   settings), close Teams/Zoom if they&rsquo;re using it, or choose another microphone below, then test again.
                 </p>
+                )}
                 {micDevices.length > 0 && (
                   <select
                     aria-label="Microphone for the interview"
@@ -2032,19 +2084,36 @@ export default function InterviewRoom({
         </div>
       )}
 
+      {!micSilent && micMutedNow && (
+        <div role="alert" className="mx-4 mt-3 flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-100 sm:mx-6">
+          <AlertTriangle className="h-4 w-4 shrink-0" /> Your microphone has just been muted on your computer &mdash; unmute it
+          to keep answering.
+        </div>
+      )}
+
       {micSilent && (
         <div
           role="alert"
           className="mx-4 mt-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100 sm:mx-6"
         >
           <div className="flex items-center gap-2 font-semibold">
-            <AlertTriangle className="h-4 w-4 shrink-0" /> We can&rsquo;t hear your microphone
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {micSilent === "muted" ? "Your microphone is muted on your computer" : "We can\u2019t hear your microphone"}
           </div>
-          <p className="mt-1 text-[13px] text-amber-100/90">
-            No sound is reaching the interview. Check that your microphone isn&rsquo;t muted (keyboard or headset
-            mute button), that no other app such as Teams or Zoom is using it, and that the right microphone is chosen
-            below. The interview is paused until you continue.
-          </p>
+          {micSilent === "muted" ? (
+            <p className="mt-1 text-[13px] text-amber-100/90">
+              Press the microphone-mute key on your keyboard (often F4, or a key with a crossed-out microphone &mdash;
+              its light turns off when the mic is on), or turn the microphone on in Windows Settings &rarr; System
+              &rarr; Sound &rarr; Input. Also close Teams or Zoom if they are open. The interview continues
+              automatically as soon as the microphone is unmuted.
+            </p>
+          ) : (
+            <p className="mt-1 text-[13px] text-amber-100/90">
+              No sound is reaching the interview. Check that your microphone isn&rsquo;t muted (keyboard or headset
+              mute button), that no other app such as Teams or Zoom is using it, and that the right microphone is chosen
+              below. The interview is paused until you continue.
+            </p>
+          )}
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {micDevices.length > 0 && (
               <select
