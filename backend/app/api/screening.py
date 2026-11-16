@@ -314,16 +314,23 @@ PENALTY_MAP = {
 
 # Most a flag type may take off in one interview, as in the browser
 # (hooks/useProctoring.ts): natural glances and room noise must not drain a
-# 30-minute interview's score. Hard evidence (no face, a second face, tab
-# switches, paste, devtools, a second screen) is never capped.
+# 30-minute interview's score. Tab switches are never capped; a second
+# monitor counts once, and blocked shortcuts and pastes have a ceiling.
 PENALTY_CAP = {
-    "looking_away": 15,
-    "reading_detected": 15,
+    "looking_away": 10,
+    "reading_detected": 10,
     "background_noise": 10,
     "cross_talk": 16,
     "no_face": 30,
     "multi_face": 30,
+    "multi_screen": 10,
+    "devtools_opened": 15,
+    "paste_attempt": 16,
 }
+# Natural eye movement (looking away, scanning) takes at most this much off
+# together (ticket 0007436).
+EYE_FLAGS = frozenset({"looking_away", "reading_detected"})
+EYE_PENALTY_CAP = 10
 # Signals inferred by camera/mic detection (which can be wrong) take at most
 # this much off together; deliberate actions are never capped.
 DETECTION_FLAGS = frozenset({"no_face", "multi_face", "looking_away", "reading_detected", "background_noise", "cross_talk"})
@@ -340,6 +347,9 @@ def flag_deduction(flags) -> int:
         if flag.type in DETECTION_FLAGS:
             detected = sum(v for k, v in taken.items() if k in DETECTION_FLAGS)
             penalty = max(0, min(penalty, DETECTION_PENALTY_CAP - detected))
+        if flag.type in EYE_FLAGS:
+            eyes = sum(v for k, v in taken.items() if k in EYE_FLAGS)
+            penalty = max(0, min(penalty, EYE_PENALTY_CAP - eyes))
         taken[flag.type] = taken.get(flag.type, 0) + penalty
     return sum(taken.values())
 

@@ -77,7 +77,7 @@ def test_soft_flags_are_capped_hard_flags_are_not():
     from app.api.screening import flag_deduction
 
     glances = [F(type="looking_away")] * 40 + [F(type="reading_detected")] * 40
-    assert flag_deduction(glances) == 30  # 15 + 15, however long the interview
+    assert flag_deduction(glances) == 10  # all eye movement together, however long
     assert flag_deduction([F(type="tab_switch")] * 4) == 20
     # Face detection misses / reflections: capped, and all detection-based
     # signals together never take more than 30 (0007436).
@@ -87,6 +87,15 @@ def test_soft_flags_are_capped_hard_flags_are_not():
     assert flag_deduction(noisy) == 30
     # Deliberate actions are added on top, uncapped.
     assert flag_deduction(noisy + [F(type="tab_switch")] * 3 + [F(type="paste_attempt")]) == 30 + 15 + 8
+
+    # A second monitor plugged in for the whole interview counts once; blocked
+    # shortcuts and pastes have a ceiling (they used to drain the score to 0).
+    assert flag_deduction([F(type="multi_screen")] * 180) == 10
+    assert flag_deduction([F(type="devtools_opened")] * 20) == 15
+    assert flag_deduction([F(type="paste_attempt")] * 20) == 16
+    # An honest 30-minute interview with every false alarm at once still ends
+    # at 60 or more: 30 (camera/mic) + 10 (second monitor), tab switches aside.
+    assert flag_deduction(noisy * 5 + [F(type="multi_screen")] * 180) == 40
 
 
 # ── HR's own questions ───────────────────────────────────────────────────

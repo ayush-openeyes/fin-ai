@@ -206,7 +206,7 @@ export default function InterviewRoom({
 }: InterviewRoomProps) {
   const {
     videoRef, state: proctoring, faceBoxes,
-    start: startProctoring, stop: stopProctoring, notifyInterviewPhase,
+    start: startProctoring, stop: stopProctoring, notifyInterviewPhase, holdFocusChecks,
   } = useProctoring(sessionId);
   const videoContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -1137,7 +1137,9 @@ export default function InterviewRoom({
       // Invited interview: the screen is recorded and shared for the AI
       // check. Required wherever the browser can share a screen (phones
       // cannot; they go ahead with the camera recording only).
-      const shared = await startScreenRecording();
+      // The share picker takes focus: not a tab switch.
+      const releaseFocus = holdFocusChecks();
+      const shared = await startScreenRecording().finally(releaseFocus);
       const canShareScreen = typeof navigator.mediaDevices?.getDisplayMedia === "function";
       if (!shared && canShareScreen) {
         stopProctoring();
@@ -1147,7 +1149,7 @@ export default function InterviewRoom({
       if (shared) void startScreenCheck();
       await startBehavioralRecording();
     } else if (screenRecordingEnabled) {
-      await startScreenRecording();
+      await startScreenRecording().finally(holdFocusChecks());
     }
     if (monitorVoice) await startSpeakerCapture();
     try {
@@ -1186,7 +1188,7 @@ export default function InterviewRoom({
       setPhase("error");
     }
   }, [
-    resumeFile, resumeOnFile, roleTitle, jdText, sessionId, startProctoring, stopProctoring, addTurn, speak,
+    resumeFile, resumeOnFile, roleTitle, jdText, sessionId, startProctoring, stopProctoring, holdFocusChecks, addTurn, speak,
     getPlayer, screenRecordingEnabled, startScreenRecording, startScreenCheck,
     startBehavioralRecording, speakerMonitorConsent, startSpeakerCapture, applyTimeBudget,
   ]);

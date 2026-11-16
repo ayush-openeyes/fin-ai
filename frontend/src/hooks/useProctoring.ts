@@ -115,13 +115,26 @@ const FLAG_PENALTY: Record<FlagType, number> = {
 /** Most a flag type can take off the score in one interview. Signals that
  * natural behaviour also produces are capped; hard evidence is not. */
 const FLAG_PENALTY_CAP: Partial<Record<FlagType, number>> = {
-  looking_away: 15,
-  reading_detected: 15,
+  looking_away: 10,
+  reading_detected: 10,
   background_noise: 10,
   cross_talk: 16,
   no_face: 30,
   multi_face: 30,
+  // A second monitor plugged in is one setup, not a new offence every 10 s
+  // (that drained a laptop-plus-monitor candidate to 0 in under 2 minutes).
+  multi_screen: 10,
+  // The shortcut is blocked before anything opens, so it proves nothing
+  // beyond the first time (Ctrl+Shift+C / Ctrl+U are everyday shortcuts too).
+  devtools_opened: 15,
+  paste_attempt: 16,
 };
+
+/** Eye movement (looking away, scanning) is what every honest candidate
+ * does while reading a question or thinking (ticket 0007436): together it
+ * takes at most this much off. Each flag still shows in the report. */
+const EYE_FLAGS: ReadonlySet<FlagType> = new Set<FlagType>(["looking_away", "reading_detected"]);
+const EYE_PENALTY_CAP = 10;
 
 /** Signals camera/microphone detection infers (and can get wrong). Together
  * they take at most this much off the score; each still shows in the report
@@ -131,6 +144,11 @@ const DETECTION_FLAGS: ReadonlySet<FlagType> = new Set<FlagType>([
   "no_face", "multi_face", "looking_away", "reading_detected", "background_noise", "cross_talk",
 ]);
 const DETECTION_PENALTY_CAP = 30;
+
+/** Losing focus counts as a tab switch only when the page is hidden, or when
+ * focus stays elsewhere this long: a click on the browser's "sharing your
+ * screen" bar, a system notification or a permission prompt is not one. */
+const BLUR_GRACE_MS = 3000;
 
 const FLAG_LABEL: Record<FlagType, string> = {
   no_face: "No face detected",
@@ -298,6 +316,10 @@ export function useProctoring(sessionId?: string) {
   const lastDevToolsFlagRef = useRef(0);
   const lastPasteFlagRef = useRef(0);
   const lastMultiScreenFlagRef = useRef(0);
+  // Focus checks are held while the interview's own system dialogs are open
+  // (the screen-share picker), and a little after (see holdFocusChecks).
+  const focusHoldsRef = useRef(0);
+  const focusHoldUntilRef = useRef(0);
   const startedAtRef = useRef<number>(0);
   const mountedRef = useRef(true);
 
@@ -341,6 +363,10 @@ export function useProctoring(sessionId?: string) {
     if (DETECTION_FLAGS.has(type)) {
       const detected = [...DETECTION_FLAGS].reduce((sum, t) => sum + (deductedRef.current[t] ?? 0), 0);
       penalty = Math.max(0, Math.min(penalty, DETECTION_PENALTY_CAP - detected));
+    }
+    if (EYE_FLAGS.has(type)) {
+      const eyes = [...EYE_FLAGS].reduce((sum, t) => sum + (deductedRef.current[t] ?? 0), 0);
+      penalty = Math.max(0, Math.min(penalty, EYE_PENALTY_CAP - eyes));
     }
     deductedRef.current[type] = already + penalty;
     setState((prev) => {
@@ -604,6 +630,9 @@ export function useProctoring(sessionId?: string) {
 
   const start = useCallback(async () => {
     deductedRef.current = {};
+    lastMultiScreenFlagRef.current = 0;
+    focusHoldsRef.current = 0;
+    focusHoldUntilRef.current = 0;
     setState((prev) => ({
       ...prev,
       status: "starting",
@@ -707,7 +736,15 @@ export function useProctoring(sessionId?: string) {
     if (state.status !== "live") return;
 
     // 1. Tab switch / focus loss
+    let blurTimer: number | null = null;
+    const clearBlurTimer = () => {
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+      blurTimer = null;
+    };
+    const focusHeld = () => focusHoldsRef.current > 0 || Date.now() < focusHoldUntilRef.current;
     const flagTabSwitch = () => {
+      clearBlurTimer();
+      if (focusHeld()) return;
       const now = Date.now();
       if (now - lastTabFlagRef.current < 800) return;
       lastTabFlagRef.current = now;
@@ -718,7 +755,15 @@ export function useProctoring(sessionId?: string) {
     const onVisibilityChange = () => {
       if (document.hidden) flagTabSwitch();
     };
-    const onBlur = () => flagTabSwitch();
+    const onBlur = () => {
+      if (focusHeld()) return;
+      clearBlurTimer();
+      blurTimer = window.setTimeout(() => {
+        blurTimer = null;
+        if (!document.hasFocus()) flagTabSwitch();
+      }, BLUR_GRACE_MS);
+    };
+    const onFocus = () => clearBlurTimer();
 
     // 2. DevTools shortcut interceptor (F12, Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+Shift+C, Ctrl+U)
     const onKeyDown = (e: KeyboardEvent) => {
@@ -738,15 +783,10 @@ export function useProctoring(sessionId?: string) {
       }
     };
 
-    // 3. Context Menu block
+    // 3. Context menu: blocked, but a right-click is not developer tools
+    // and costs nothing (it used to take 15 points every time).
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
-      const now = Date.now();
-      if (now - lastDevToolsFlagRef.current > 2000) {
-        lastDevToolsFlagRef.current = now;
-        setState((prev) => ({ ...prev, devtoolsCount: prev.devtoolsCount + 1 }));
-        pushFlag("devtools_opened");
-      }
     };
 
     // 4. Paste interceptor
@@ -765,7 +805,8 @@ export function useProctoring(sessionId?: string) {
         const isExtended = (window.screen as any)?.isExtended === true;
         if (isExtended) {
           const now = Date.now();
-          if (now - lastMultiScreenFlagRef.current > 10000) {
+          // Flagged once: the same second monitor stays plugged in.
+          if (lastMultiScreenFlagRef.current === 0) {
             lastMultiScreenFlagRef.current = now;
             setState((prev) => ({ ...prev, isMultiScreen: true }));
             pushFlag("multi_screen");
@@ -779,6 +820,7 @@ export function useProctoring(sessionId?: string) {
 
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("contextmenu", onContextMenu);
     window.addEventListener("paste", onPaste);
@@ -786,6 +828,8 @@ export function useProctoring(sessionId?: string) {
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      clearBlurTimer();
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("paste", onPaste);
@@ -837,5 +881,20 @@ export function useProctoring(sessionId?: string) {
     };
   }, [stop]);
 
-  return { videoRef, state, faceBoxes, start, stop, notifyInterviewPhase };
+  /** Hold the focus (tab-switch) check while the interview itself opens a
+   * system dialog, e.g. the screen-share picker; returns the release, after
+   * which the check stays off a few seconds more (the browser's sharing bar
+   * takes focus as sharing starts). */
+  const holdFocusChecks = useCallback(() => {
+    focusHoldsRef.current += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      focusHoldsRef.current = Math.max(0, focusHoldsRef.current - 1);
+      focusHoldUntilRef.current = Date.now() + BLUR_GRACE_MS;
+    };
+  }, []);
+
+  return { videoRef, state, faceBoxes, start, stop, notifyInterviewPhase, holdFocusChecks };
 }
