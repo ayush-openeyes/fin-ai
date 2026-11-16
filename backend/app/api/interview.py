@@ -111,6 +111,32 @@ def _serialize_interview_report(result: models.ScreeningResult) -> dict:
     }
 
 
+class MicReport(BaseModel):
+    label: str = ""
+    muted: bool = False
+    enabled: Optional[bool] = None
+    ready_state: str = ""
+    settings: dict = {}
+    inputs: int = 0
+    peak: float = 0.0
+    user_agent: str = ""
+
+
+@router.post("/interview/{session_id}/mic-report")
+@limiter.limit("10/minute")
+async def mic_report(request: Request, session_id: str, body: MicReport):
+    """A candidate's browser reports a microphone that delivered only silence
+    (device name, mute state, audio settings), so the cause is in the logs
+    rather than guessed. Logged only; nothing is stored."""
+    keep = ("deviceId", "groupId", "sampleRate", "channelCount", "echoCancellation", "autoGainControl", "noiseSuppression")
+    settings = {k: v for k, v in (body.settings or {}).items() if k in keep}
+    print(
+        f"[mic-report] session={session_id[:36]} label={body.label[:80]!r} muted={body.muted} enabled={body.enabled} "
+        f"state={body.ready_state} peak={body.peak:.5f} inputs={body.inputs} settings={settings} ua={body.user_agent[:120]!r}"
+    )
+    return {"logged": True}
+
+
 @router.post("/interview/turn")
 @limiter.limit("30/minute")
 async def interview_turn(request: Request, payload: InterviewTurnRequest, db: Session = Depends(get_db)):

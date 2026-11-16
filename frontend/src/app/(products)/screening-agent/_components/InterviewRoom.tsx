@@ -16,6 +16,7 @@ import type {
 import { Toast, type ToastState } from "./Toast";
 import InterviewReport from "./InterviewReport";
 import { getLlmopsHeaders } from "@/lib/llmopsIdentity";
+import { cn } from "@/lib/utils";
 import { getAuthHeaders } from "@/lib/auth";
 import { getApiBaseUrl } from "@/lib/apiConfig";
 import { RecordingUploader } from "@/lib/recordingUpload";
@@ -338,6 +339,29 @@ export default function InterviewRoom({
   const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
   const micIdRef = useRef("");
   const [micId, setMicId] = useState("");
+  // One microphone, opened once with one set of audio settings; every user of
+  // it (answers, recording, speaker monitor, barge-in) gets a copy. Opening
+  // the device five times with differing settings (auto-gain on in some, off
+  // in others) is a known way to get silence from some Windows drivers.
+  const sharedMicRef = useRef<MediaStream | null>(null);
+  const getMic = useCallback(async (): Promise<MediaStream> => {
+    const live = sharedMicRef.current;
+    if (live && live.getAudioTracks().some((t) => t.readyState === "live")) return live.clone();
+    const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: micIdRef.current ? { ...base, deviceId: { exact: micIdRef.current } } : base,
+    });
+    sharedMicRef.current = stream;
+    return stream.clone();
+  }, []);
+  const releaseMic = useCallback(() => {
+    sharedMicRef.current?.getTracks().forEach((t) => t.stop());
+    sharedMicRef.current = null;
+  }, []);
+  // Pre-interview microphone check (setup screen).
+  const [micCheck, setMicCheck] = useState<"idle" | "listening" | "heard" | "silent" | "blocked">("idle");
+  const [micCheckLevel, setMicCheckLevel] = useState(0);
+  const [skipMicCheck, setSkipMicCheck] = useState(false);
 
   const vadRafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -904,10 +928,12 @@ export default function InterviewRoom({
   const startBehavioralRecording = useCallback(async () => {
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const video = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "user", width: 640, height: 480 },
-        audio: true,
+        audio: false,
       });
+      const mic = await getMic();
+      const stream = new MediaStream([...video.getVideoTracks(), ...mic.getAudioTracks()]);
       avStreamRef.current = stream;
       avChunksRef.current = [];
 
@@ -942,7 +968,7 @@ export default function InterviewRoom({
     } catch (err) {
       console.warn("[Behavioral recording] could not start", err);
     }
-  }, [sessionId, behavioralRecordingConsent, getPlayer]);
+  }, [sessionId, behavioralRecordingConsent, getPlayer, getMic]);
 
   /** Stops the recorder, waits for the final chunk, and uploads the whole
    * interview recording for OCEAN-AI analysis. Fire-and-forget with respect
@@ -995,9 +1021,7 @@ export default function InterviewRoom({
   const startSpeakerCapture = useCallback(async () => {
     if (speakerAudioRef.current || !navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined") return;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
-      });
+      const stream = await getMic();
       const ctx = new AudioContext({ sampleRate: 16000 });
       const worklet = `class PcmCapture extends AudioWorkletProcessor {
         process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
@@ -1030,7 +1054,7 @@ export default function InterviewRoom({
       console.warn("[Speaker monitor] capture unavailable", err);
       setVoiceCheck((prev) => ({ ...prev, status: "unavailable" }));
     }
-  }, []);
+  }, [getMic]);
 
   const stopSpeakerCapture = useCallback(() => {
     const cap = speakerAudioRef.current;
@@ -1053,8 +1077,10 @@ export default function InterviewRoom({
   // as long as the tab stayed open. Safe to run twice: a stopped recorder is
   // left alone.
   useEffect(() => {
-    if (phase === "complete" || phase === "error") void stopBehavioralRecordingAndUpload();
-  }, [phase, stopBehavioralRecordingAndUpload]);
+    if (phase === "complete" || phase === "error") {
+      void stopBehavioralRecordingAndUpload().then(() => releaseMic());
+    }
+  }, [phase, stopBehavioralRecordingAndUpload, releaseMic]);
 
   const startInterview = useCallback(async () => {
     if (!(resumeFile || (resumeOnFile && sessionId)) || !roleTitle.trim()) return;
@@ -1135,15 +1161,84 @@ export default function InterviewRoom({
     startBehavioralRecording, speakerMonitorConsent, startSpeakerCapture, applyTimeBudget,
   ]);
 
+  /** Tells the server what the browser reported about a microphone that sent
+   * nothing (device name, mute state, settings), so the cause shows up in the
+   * logs. Best effort; never affects the interview. */
+  const reportMic = useCallback(
+    async (track: MediaStreamTrack | undefined, peak: number) => {
+      if (!sessionId) return;
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        await fetch(`${API_URL}/api/v1/interview/${sessionId}/mic-report`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            label: track?.label ?? "",
+            muted: Boolean(track?.muted),
+            enabled: track?.enabled ?? null,
+            ready_state: track?.readyState ?? "",
+            settings: track?.getSettings ? track.getSettings() : {},
+            inputs: devices.filter((d) => d.kind === "audioinput").length,
+            peak,
+            user_agent: navigator.userAgent,
+          }),
+        });
+      } catch {}
+    },
+    [sessionId],
+  );
+
+  /** Setup screen: listen to the microphone for up to 8 s. Passes as soon as
+   * speech-level sound arrives; pure digital silence means the microphone is
+   * muted, the wrong one, or held by another app. */
+  const runMicCheck = useCallback(async () => {
+    setMicCheck("listening");
+    setMicCheckLevel(0);
+    let stream: MediaStream;
+    try {
+      releaseMic();
+      stream = await getMic();
+    } catch {
+      setMicCheck("blocked");
+      return;
+    }
+    navigator.mediaDevices
+      .enumerateDevices()
+      .then((all) => setMicDevices(all.filter((d) => d.kind === "audioinput")))
+      .catch(() => {});
+    const ctx = new AudioContext();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    const data = new Float32Array(analyser.fftSize);
+    let peak = 0;
+    const started = Date.now();
+    const done = (result: "heard" | "silent") => {
+      stream.getTracks().forEach((t) => t.stop());
+      void ctx.close().catch(() => {});
+      setMicCheck(result);
+      if (result === "silent") void reportMic(stream.getAudioTracks()[0], peak);
+    };
+    const tick = () => {
+      analyser.getFloatTimeDomainData(data);
+      let frame = 0;
+      for (let i = 0; i < data.length; i++) frame = Math.max(frame, Math.abs(data[i]));
+      peak = Math.max(peak, frame);
+      setMicCheckLevel(Math.min(1, frame * 3));
+      if (peak > 0.05) return done("heard");
+      if (Date.now() - started > 8000) return done(peak < 0.0003 ? "silent" : "heard");
+      window.setTimeout(tick, 50);
+    };
+    tick();
+  }, [getMic, releaseMic, reportMic]);
+
   /** Hands-free turn: opens the mic the instant we're "listening" and lets
    * voice-activity detection decide when the answer is done. */
   const startAutoRecording = useCallback(async () => {
     if (phase !== "listening") return;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: micIdRef.current ? { deviceId: { exact: micIdRef.current } } : true,
-      });
+      const stream = await getMic();
       micStreamRef.current = stream;
       const recorder = new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
@@ -1165,6 +1260,7 @@ export default function InterviewRoom({
         if (deadMic && !endedRef.current) {
           // Not "Sorry, I didn't catch that": nothing reached us at all.
           emptyAnswerStreakRef.current = 0;
+          void reportMic(track, micPeakRef.current);
           setMicSilent(true);
           setPhase("thinking");
           navigator.mediaDevices
@@ -1227,7 +1323,7 @@ export default function InterviewRoom({
       console.error("Mic access failed", err);
       setErrorMessage("Microphone permission was denied. Allow mic access to answer.");
     }
-  }, [phase, transcript, addTurn, speak, advanceToNextQuestion, startVadLoop, stopVadLoop]);
+  }, [phase, transcript, addTurn, speak, advanceToNextQuestion, startVadLoop, stopVadLoop, getMic, reportMic]);
 
   const startAutoRecordingRef = useRef<() => void>(() => {});
   useEffect(() => {
@@ -1238,6 +1334,7 @@ export default function InterviewRoom({
   }, [phase]);
 
   const stopEverything = useCallback(() => {
+    releaseMic();
     stopProctoring();
     stopVadLoop();
     screenCompleteRef.current = false;
@@ -1261,7 +1358,7 @@ export default function InterviewRoom({
     interruptSpeech();
     setConfirmEndOpen(false);
     setPhase("setup");
-  }, [stopProctoring, stopVadLoop, stopScreenRecording, stopSpeakerCapture, interruptSpeech]);
+  }, [stopProctoring, stopVadLoop, stopScreenRecording, stopSpeakerCapture, interruptSpeech, releaseMic]);
 
   /** End the call and go straight to the report. Anything still in flight
    * (a question being generated or spoken, an answer being transcribed) is
@@ -1304,9 +1401,7 @@ export default function InterviewRoom({
     let ctx: AudioContext | null = null;
     void (async () => {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false },
-        });
+        stream = await getMic();
         if (cancelled) return;
         ctx = new AudioContext();
         const analyser = ctx.createAnalyser();
@@ -1345,7 +1440,7 @@ export default function InterviewRoom({
       stream?.getTracks().forEach((t) => t.stop());
       void ctx?.close().catch(() => {});
     };
-  }, [phase, interruptSpeech]);
+  }, [phase, interruptSpeech, getMic]);
 
   const handleResumeChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] || null;
@@ -1417,7 +1512,10 @@ export default function InterviewRoom({
   const isLive = proctoring.status === "live";
   const canEditSetup = phase === "setup";
   const canStart = Boolean(
-    roleTitle.trim() && (resumeFile || (resumeOnFile && sessionId)) && (!sessionId || recordingConsent),
+    roleTitle.trim() &&
+      (resumeFile || (resumeOnFile && sessionId)) &&
+      (!sessionId || recordingConsent) &&
+      (!sessionId || micCheck === "heard" || skipMicCheck),
   );
   // The welcome's small-talk answers are not interview answers.
   const candidateTurnsSoFar = countedAnswers(transcript);
@@ -1592,6 +1690,72 @@ export default function InterviewRoom({
           <p className="text-xs text-zinc-400">
             Your camera and microphone will be used for a live, proctored interview once you start.
           </p>
+          <div
+            className={cn(
+              "rounded-xl border p-3",
+              micCheck === "heard" ? "border-emerald-200 bg-emerald-50/60"
+                : micCheck === "silent" || micCheck === "blocked" ? "border-amber-300 bg-amber-50"
+                : "border-zinc-200 bg-zinc-50/60",
+            )}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-700">
+                <Mic className="h-3.5 w-3.5" /> Microphone check{sessionId ? " (required)" : ""}
+              </div>
+              <button
+                type="button"
+                onClick={() => void runMicCheck()}
+                disabled={micCheck === "listening"}
+                className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-60"
+              >
+                {micCheck === "idle" ? "Test my microphone" : micCheck === "listening" ? "Listening…" : "Test again"}
+              </button>
+            </div>
+            {micCheck === "listening" && (
+              <div className="mt-2">
+                <p className="text-[11px] text-zinc-600">Say a few words, e.g. &ldquo;Hello, I&rsquo;m ready.&rdquo;</p>
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200">
+                  <div className="h-full rounded-full bg-emerald-500 transition-all duration-75" style={{ width: `${Math.round(micCheckLevel * 100)}%` }} />
+                </div>
+              </div>
+            )}
+            {micCheck === "heard" && <p className="mt-1 text-[11px] font-medium text-emerald-700">We can hear you. You&rsquo;re ready to start.</p>}
+            {micCheck === "blocked" && (
+              <p className="mt-1 text-[11px] text-amber-900">
+                The browser blocked the microphone. Click the lock icon in the address bar, allow the microphone, then test again.
+              </p>
+            )}
+            {micCheck === "silent" && (
+              <div className="mt-1 space-y-2 text-[11px] text-amber-900">
+                <p>
+                  No sound is reaching us. Check your microphone isn&rsquo;t muted (keyboard, headset or Windows sound
+                  settings), close Teams/Zoom if they&rsquo;re using it, or choose another microphone below, then test again.
+                </p>
+                {micDevices.length > 0 && (
+                  <select
+                    aria-label="Microphone for the interview"
+                    value={micId}
+                    onChange={(e) => {
+                      setMicId(e.target.value);
+                      micIdRef.current = e.target.value;
+                    }}
+                    className="h-8 max-w-xs rounded-lg border border-amber-300 bg-white px-2 text-[12px] text-zinc-800"
+                  >
+                    <option value="">Default microphone</option>
+                    {micDevices.map((d, i) => (
+                      <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+            {sessionId && micCheck !== "heard" && (
+              <label className="mt-2 flex items-center gap-1.5 text-[11px] text-zinc-500">
+                <input type="checkbox" checked={skipMicCheck} onChange={(e) => setSkipMicCheck(e.target.checked)} />
+                Skip the check and start anyway
+              </label>
+            )}
+          </div>
           {sessionId ? (
             <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3">
               <label className="flex items-start gap-2 text-xs font-medium text-zinc-600 cursor-pointer">
@@ -1903,6 +2067,7 @@ export default function InterviewRoom({
             <button
               type="button"
               onClick={() => {
+                releaseMic(); // re-open the (possibly newly chosen) microphone
                 setMicSilent(false);
                 setPhase("listening");
               }}

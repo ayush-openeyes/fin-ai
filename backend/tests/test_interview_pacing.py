@@ -300,3 +300,17 @@ def test_invite_endpoint_saves_duration_and_questions(db_factory, monkeypatch):
     assert r.status_code == 200
     s = db_factory().get(models.ScreeningSession, r.json()["session_id"])
     assert s.duration_minutes is None and not s.custom_questions
+
+
+def test_mic_report_is_logged_not_stored(capsys):
+    app = FastAPI()
+    app.include_router(interview_api.router, prefix="/api/v1")
+    app.state.limiter = interview_api.limiter
+    r = TestClient(app).post("/api/v1/interview/abc-123/mic-report", json={
+        "label": "Microphone (Realtek Audio)", "muted": True, "ready_state": "live", "peak": 0.0, "inputs": 2,
+        "settings": {"sampleRate": 48000, "autoGainControl": True, "somethingElse": "x"}, "user_agent": "Chrome/130",
+    })
+    assert r.status_code == 200 and r.json() == {"logged": True}
+    out = capsys.readouterr().out
+    assert "[mic-report] session=abc-123" in out and "Realtek" in out and "muted=True" in out
+    assert "somethingElse" not in out
