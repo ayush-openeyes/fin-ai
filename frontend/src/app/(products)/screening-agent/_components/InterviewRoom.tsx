@@ -229,6 +229,7 @@ export default function InterviewRoom({
   // from Recruitment): it runs for the time chosen and asks these first.
   const [inviteDuration, setInviteDuration] = useState(30);
   const [inviteQuestions, setInviteQuestions] = useState("");
+  const [inviteMode, setInviteMode] = useState<"default" | "custom" | "mixed">("default");
   const [inviteSending, setInviteSending] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -1372,6 +1373,10 @@ export default function InterviewRoom({
       setInviteEmailError("Set a role title first.");
       return;
     }
+    if (inviteMode !== "default" && !inviteQuestions.split("\n").some((q) => q.trim())) {
+      setInviteEmailError("Add at least one question, or choose Default questions.");
+      return;
+    }
     setInviteEmailError(null);
     setInviteSending(true);
     try {
@@ -1383,7 +1388,8 @@ export default function InterviewRoom({
           role_title: roleTitle,
           jd_text: jdText || null,
           duration_minutes: inviteDuration,
-          custom_questions: inviteQuestions
+          question_mode: inviteMode,
+          custom_questions: inviteMode === "default" ? [] : inviteQuestions
             .split("\n")
             .map((q) => q.trim())
             .filter(Boolean)
@@ -1406,7 +1412,7 @@ export default function InterviewRoom({
     } finally {
       setInviteSending(false);
     }
-  }, [inviteEmail, roleTitle, jdText, inviteDuration, inviteQuestions]);
+  }, [inviteEmail, roleTitle, jdText, inviteDuration, inviteQuestions, inviteMode]);
 
   const isLive = proctoring.status === "live";
   const canEditSetup = phase === "setup";
@@ -1488,9 +1494,23 @@ export default function InterviewRoom({
                   Send Invite
                 </button>
               </div>
-              <div className="px-4 pb-4 sm:px-5 sm:pb-5">
+              <div className="px-4 pb-4 sm:px-5 sm:pb-5 space-y-3">
+                <label className="block sm:w-72">
+                  <span className="text-[11px] font-semibold text-zinc-500 mb-1 block">Questions</span>
+                  <select
+                    aria-label="Question mode"
+                    value={inviteMode}
+                    onChange={(e) => setInviteMode(e.target.value as "default" | "custom" | "mixed")}
+                    className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm outline-none focus:border-blue-400 bg-white"
+                  >
+                    <option value="default">Default questions (Fin AI&apos;s own)</option>
+                    <option value="custom">Custom questions (only mine)</option>
+                    <option value="mixed">Mixed (mine first, then Fin AI&apos;s)</option>
+                  </select>
+                </label>
+                {inviteMode !== "default" && (
                 <label className="block">
-                  <span className="text-[11px] font-semibold text-zinc-500 mb-1 block">Your interview questions (optional)</span>
+                  <span className="text-[11px] font-semibold text-zinc-500 mb-1 block">Your interview questions</span>
                   <textarea
                     aria-label="Your interview questions"
                     value={inviteQuestions}
@@ -1500,10 +1520,11 @@ export default function InterviewRoom({
                     className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm outline-none focus:border-blue-400 bg-white"
                   />
                   <span className="mt-1 block text-[11px] text-zinc-500">
-                    Asked word for word, in this order, right after the candidate introduces themselves; the AI then
-                    continues with its own questions until the time is up.
+                    Asked word for word, in this order, right after the candidate introduces themselves
+                    {inviteMode === "custom" ? "; the interview then closes." : "; Fin AI then continues with its own questions until the time is up."}
                   </span>
                 </label>
+                )}
               </div>
             </motion.div>
           )}

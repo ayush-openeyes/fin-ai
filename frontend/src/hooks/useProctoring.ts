@@ -26,7 +26,13 @@ const BASE_PATH = (process.env.NEXT_PUBLIC_BASE_PATH || "").replace(/\/+$/, "");
 const WASM_BASE = `${BASE_PATH}/mediapipe/wasm`;
 const MODEL_URL = `${BASE_PATH}/mediapipe/models/face_landmarker.task`;
 
-const NO_FACE_GRACE_MS = 3000; // spec: flag "no face" only after >3s
+// Face detection also loses a real face (poor light, leaning back, looking
+// down at the keyboard) and finds "faces" in posters or reflections. These
+// cost 15 points every 4 s and 10 points every 1.5 s, which dragged honest
+// candidates from 95 to 30 (ticket 0007436). Now a face must be gone for 8 s,
+// or a second face present for 3 s, and each flags at most every 30 s.
+const NO_FACE_GRACE_MS = 8000;
+const MULTI_FACE_SUSTAIN_MS = 3000;
 // Natural glances (at the screen below the camera, or away while thinking)
 // drained the score over a long interview: each looking-away flag cost 5
 // points every 4 s, and quick eye movement while reading the question on
@@ -34,7 +40,6 @@ const NO_FACE_GRACE_MS = 3000; // spec: flag "no face" only after >3s
 // reading needs a sustained scanning pattern, and both have a ceiling.
 const LOOKING_AWAY_GRACE_MS = 5000;
 const SOFT_RE_FLAG_INTERVAL_MS = 30000;
-const MULTI_FACE_DEBOUNCE_MS = 1500;
 const RE_FLAG_INTERVAL_MS = 4000; // don't spam the same sustained flag every frame
 const DETECT_FPS = 8;
 // After this many detectForVideo() calls fail in a row (~1.25s at DETECT_FPS),
@@ -114,7 +119,18 @@ const FLAG_PENALTY_CAP: Partial<Record<FlagType, number>> = {
   reading_detected: 15,
   background_noise: 10,
   cross_talk: 16,
+  no_face: 30,
+  multi_face: 30,
 };
+
+/** Signals camera/microphone detection infers (and can get wrong). Together
+ * they take at most this much off the score; each still shows in the report
+ * with its count. Deliberate actions (tab switches, paste, developer tools,
+ * a second screen) are never capped. */
+const DETECTION_FLAGS: ReadonlySet<FlagType> = new Set<FlagType>([
+  "no_face", "multi_face", "looking_away", "reading_detected", "background_noise", "cross_talk",
+]);
+const DETECTION_PENALTY_CAP = 30;
 
 const FLAG_LABEL: Record<FlagType, string> = {
   no_face: "No face detected",
@@ -272,6 +288,7 @@ export function useProctoring(sessionId?: string) {
   const noFaceSinceRef = useRef<number | null>(null);
   const lookingAwaySinceRef = useRef<number | null>(null);
   const lastMultiFaceFlagRef = useRef(0);
+  const multiFaceSinceRef = useRef<number | null>(null);
   const lastNoFaceFlagRef = useRef(0);
   const lastLookAwayFlagRef = useRef(0);
   // Points each flag type has already taken off (see FLAG_PENALTY_CAP).
@@ -320,7 +337,11 @@ export function useProctoring(sessionId?: string) {
   const pushFlag = useCallback((type: FlagType) => {
     const cap = FLAG_PENALTY_CAP[type];
     const already = deductedRef.current[type] ?? 0;
-    const penalty = cap === undefined ? FLAG_PENALTY[type] : Math.max(0, Math.min(FLAG_PENALTY[type], cap - already));
+    let penalty = cap === undefined ? FLAG_PENALTY[type] : Math.max(0, Math.min(FLAG_PENALTY[type], cap - already));
+    if (DETECTION_FLAGS.has(type)) {
+      const detected = [...DETECTION_FLAGS].reduce((sum, t) => sum + (deductedRef.current[t] ?? 0), 0);
+      penalty = Math.max(0, Math.min(penalty, DETECTION_PENALTY_CAP - detected));
+    }
     deductedRef.current[type] = already + penalty;
     setState((prev) => {
       const flag: ProctorFlag = {
@@ -380,10 +401,16 @@ export function useProctoring(sessionId?: string) {
 
         // ---- multi-face ----
         if (faces.length > 1) {
-          if (wallClock - lastMultiFaceFlagRef.current > MULTI_FACE_DEBOUNCE_MS) {
+          if (multiFaceSinceRef.current === null) multiFaceSinceRef.current = wallClock;
+          if (
+            wallClock - multiFaceSinceRef.current > MULTI_FACE_SUSTAIN_MS &&
+            wallClock - lastMultiFaceFlagRef.current > SOFT_RE_FLAG_INTERVAL_MS
+          ) {
             lastMultiFaceFlagRef.current = wallClock;
             pushFlag("multi_face");
           }
+        } else {
+          multiFaceSinceRef.current = null;
         }
 
         // ---- no face ----
@@ -392,7 +419,7 @@ export function useProctoring(sessionId?: string) {
           const sustainedFor = wallClock - noFaceSinceRef.current;
           if (
             sustainedFor > NO_FACE_GRACE_MS &&
-            wallClock - lastNoFaceFlagRef.current > RE_FLAG_INTERVAL_MS
+            wallClock - lastNoFaceFlagRef.current > SOFT_RE_FLAG_INTERVAL_MS
           ) {
             lastNoFaceFlagRef.current = wallClock;
             pushFlag("no_face");

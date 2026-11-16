@@ -202,6 +202,7 @@ export interface InterviewInfo {
   scheduled_at: string | null;
   duration_minutes: number | null;
   custom_questions?: string[];
+  question_mode?: QuestionMode;
   interviewer_email: string | null;
   meet_link: string | null;
   calendar_event_id: string | null;
@@ -673,6 +674,7 @@ export const scheduleInterview = (
     notes?: string;
     /** ai_screening: HR's own questions, asked after the introduction. */
     custom_questions?: string[];
+    question_mode?: QuestionMode;
     add_to_calendar?: boolean;
     send_invite_email?: boolean;
   },
@@ -1012,3 +1014,60 @@ export const getRecentActivity = (limit = 50) =>
   request<{ items: RecentActivityItem[] }>(`/analytics/activity${qs({ limit })}`);
 
 
+
+// ── Interview question bank (0007447) ────────────────────────────────────
+
+export type QuestionType = "general" | "technical" | "behavioral" | "hr" | "managerial";
+export type QuestionMode = "default" | "custom" | "mixed";
+
+export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
+  general: "General",
+  technical: "Technical",
+  behavioral: "Behavioural",
+  hr: "HR",
+  managerial: "Managerial",
+};
+
+export const QUESTION_MODE_LABELS: Record<QuestionMode, { label: string; hint: string }> = {
+  default: { label: "Default questions", hint: "Fin AI asks its own questions, based on the job and resume." },
+  custom: { label: "Custom questions", hint: "Only your questions, in order, then the interview closes." },
+  mixed: { label: "Mixed", hint: "Your questions first, then Fin AI's own for the rest of the time." },
+};
+
+export interface BankQuestion {
+  id: string;
+  text: string;
+  interview_type: QuestionType;
+  role_id: string | null;
+  role_title: string | null;
+  active: boolean;
+  created_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface QuestionBankList {
+  questions: BankQuestion[];
+  types: QuestionType[];
+  can_manage: boolean;
+}
+
+export const listBankQuestions = (params: { role_id?: string; interview_type?: string; include_inactive?: boolean } = {}) =>
+  request<QuestionBankList>(
+    `/question-bank${qs({
+      role_id: params.role_id,
+      interview_type: params.interview_type,
+      include_inactive: params.include_inactive ? "true" : undefined,
+    })}`,
+  );
+
+export const createBankQuestion = (body: { text: string; interview_type: QuestionType; role_id?: string | null; active?: boolean }) =>
+  request<BankQuestion>("/question-bank", { method: "POST", body: JSON.stringify(body) });
+
+export const updateBankQuestion = (
+  id: string,
+  body: { text?: string; interview_type?: QuestionType; role_id?: string; clear_role?: boolean; active?: boolean },
+) => request<BankQuestion>(`/question-bank/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+
+export const deleteBankQuestion = (id: string) =>
+  request<{ deleted: boolean }>(`/question-bank/${id}`, { method: "DELETE" });

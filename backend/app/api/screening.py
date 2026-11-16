@@ -127,6 +127,7 @@ class InviteRequest(BaseModel):
     # questions, asked after the introduction - as for a scheduled interview.
     duration_minutes: Optional[int] = Field(None, ge=10, le=240)
     custom_questions: List[str] = Field(default_factory=list, max_length=20)
+    question_mode: Optional[str] = Field(None, pattern="^(default|custom|mixed)$")
 
     @field_validator("custom_questions")
     @classmethod
@@ -146,6 +147,15 @@ class InviteResponse(BaseModel):
     message: str
 
 
+def _invite_question_mode(payload: "InviteRequest") -> str:
+    mode = payload.question_mode or ("mixed" if payload.custom_questions else "default")
+    if mode in ("custom", "mixed") and not payload.custom_questions:
+        raise HTTPException(status_code=400, detail="Add at least one question for the Custom or Mixed question mode.")
+    if mode == "default":
+        payload.custom_questions = []
+    return mode
+
+
 @router.post("/invite", response_model=InviteResponse)
 def invite_candidate(payload: InviteRequest, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     if not payload.role_title.strip():
@@ -160,6 +170,7 @@ def invite_candidate(payload: InviteRequest, db: Session = Depends(get_db), user
         status="invited",
         duration_minutes=payload.duration_minutes,
         custom_questions=payload.custom_questions or None,
+        question_mode=_invite_question_mode(payload),
     )
     db.add(session)
     db.commit()
@@ -310,7 +321,13 @@ PENALTY_CAP = {
     "reading_detected": 15,
     "background_noise": 10,
     "cross_talk": 16,
+    "no_face": 30,
+    "multi_face": 30,
 }
+# Signals inferred by camera/mic detection (which can be wrong) take at most
+# this much off together; deliberate actions are never capped.
+DETECTION_FLAGS = frozenset({"no_face", "multi_face", "looking_away", "reading_detected", "background_noise", "cross_talk"})
+DETECTION_PENALTY_CAP = 30
 
 
 def flag_deduction(flags) -> int:
@@ -320,6 +337,9 @@ def flag_deduction(flags) -> int:
         cap = PENALTY_CAP.get(flag.type)
         if cap is not None:
             penalty = max(0, min(penalty, cap - taken.get(flag.type, 0)))
+        if flag.type in DETECTION_FLAGS:
+            detected = sum(v for k, v in taken.items() if k in DETECTION_FLAGS)
+            penalty = max(0, min(penalty, DETECTION_PENALTY_CAP - detected))
         taken[flag.type] = taken.get(flag.type, 0) + penalty
     return sum(taken.values())
 

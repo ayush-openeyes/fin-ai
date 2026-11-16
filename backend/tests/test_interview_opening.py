@@ -79,7 +79,14 @@ def test_soft_flags_are_capped_hard_flags_are_not():
     glances = [F(type="looking_away")] * 40 + [F(type="reading_detected")] * 40
     assert flag_deduction(glances) == 30  # 15 + 15, however long the interview
     assert flag_deduction([F(type="tab_switch")] * 4) == 20
-    assert flag_deduction([F(type="no_face")] * 2 + [F(type="looking_away")] * 5) == 30 + 15
+    # Face detection misses / reflections: capped, and all detection-based
+    # signals together never take more than 30 (0007436).
+    assert flag_deduction([F(type="no_face")] * 30) == 30
+    assert flag_deduction([F(type="multi_face")] * 50) == 30
+    noisy = [F(type=t) for t in ("no_face", "multi_face", "looking_away", "reading_detected", "background_noise", "cross_talk")] * 20
+    assert flag_deduction(noisy) == 30
+    # Deliberate actions are added on top, uncapped.
+    assert flag_deduction(noisy + [F(type="tab_switch")] * 3 + [F(type="paste_attempt")]) == 30 + 15 + 8
 
 
 # ── HR's own questions ───────────────────────────────────────────────────

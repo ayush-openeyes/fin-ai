@@ -92,3 +92,21 @@ def custom_questions(db: Session, session_id: Optional[str]) -> list:
         session = db.get(models.ScreeningSession, session_id)
         questions = session.custom_questions if session else None
     return [q for q in (questions or []) if isinstance(q, str) and q.strip()]
+
+
+def question_mode(db: Session, session_id: Optional[str]) -> str:
+    """default | custom | mixed for this session's interview."""
+    if not session_id:
+        return "default"
+    iv = (
+        db.query(models.Interview)
+        .filter(models.Interview.screening_session_id == session_id)
+        .order_by(models.Interview.created_at.desc())
+        .first()
+    )
+    if iv and iv.question_mode:
+        return iv.question_mode
+    session = db.get(models.ScreeningSession, session_id)
+    if session and session.question_mode:
+        return session.question_mode
+    return "mixed" if custom_questions(db, session_id) else "default"

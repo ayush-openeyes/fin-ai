@@ -108,3 +108,18 @@ def _spoken(text: str) -> str:
     from .guardrails import check_output
 
     return check_output(text).text
+
+
+CUSTOM_CLOSING = (
+    "Thank you, those are all my questions. The hiring team will review your answers "
+    "and get back to you soon. Have a great day!"
+)
+
+
+def custom_done(history: List[Turn], questions: Optional[List[str]]) -> bool:
+    """Custom-only interviews end once HR's last question has been answered."""
+    if not questions or next_line(history) is not None:
+        return False
+    if uses_opening(history) and INTRO not in _questions(history):
+        return False
+    return custom_next(history, questions) is None and bool(history) and history[-1].get("role") == "candidate"

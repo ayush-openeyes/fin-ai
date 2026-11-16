@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, JSON, Float, Text, UniqueConstraint, Index, text
+from sqlalchemy import Boolean, Column, String, Integer, DateTime, ForeignKey, JSON, Float, Text, UniqueConstraint, Index, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from .database import Base
@@ -178,6 +178,7 @@ class ScreeningSession(Base):
     # its Interview row): the booked length and HR's own questions.
     duration_minutes = Column(Integer, nullable=True)
     custom_questions = Column(JSON, nullable=True)
+    question_mode = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -964,6 +965,8 @@ class Interview(Base):
     # HR's own questions for an AI interview, asked word for word, in order,
     # after the candidate's introduction (services/interview_opening.py).
     custom_questions = Column(JSON, nullable=True)
+    # default (AI's own questions) | custom (HR's only) | mixed (HR's, then AI's)
+    question_mode = Column(String, nullable=True)
     calendar_html_link = Column(String, nullable=True)  # the real Google Calendar event page
     # Why a scheduled step didn't happen (e.g. the telephony provider rejected
     # the call) — shown to the recruiter instead of a silent "scheduled".
@@ -1038,3 +1041,28 @@ class Offer(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
+
+
+# Interview question types HR tags bank questions with.
+QUESTION_TYPES = ("general", "technical", "behavioral", "hr", "managerial")
+# How an AI interview uses HR's questions.
+QUESTION_MODES = ("default", "custom", "mixed")
+
+
+class InterviewQuestion(Base):
+    """HR's question bank for AI interviews: questions HR writes once and
+    picks from when scheduling. Tagged by interview type and, optionally, the
+    job they are for (none = every job). Disabled questions stay listed for
+    HR but are not offered when scheduling. An interview keeps its own copy of
+    the question text, so editing the bank never rewrites a past interview."""
+
+    __tablename__ = "interview_questions"
+
+    id = Column(String, primary_key=True, index=True)
+    text = Column(Text, nullable=False)
+    interview_type = Column(String, nullable=False, default="general", index=True)
+    role_id = Column(String, ForeignKey("roles.id", ondelete="SET NULL"), nullable=True, index=True)
+    active = Column(Boolean, nullable=False, default=True)
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

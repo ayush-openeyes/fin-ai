@@ -1215,6 +1215,15 @@ def bulk_set_stage(
 
 # ── Interview scheduling ─────────────────────────────────────────────────
 
+def _question_mode(mode: Optional[str], questions: List[str]) -> str:
+    """The interview's question mode; HR's questions are required for the
+    custom and mixed modes."""
+    mode = mode or ("mixed" if questions else "default")
+    if mode in ("custom", "mixed") and not questions:
+        raise HTTPException(status_code=400, detail="Add at least one question for the Custom or Mixed question mode.")
+    return mode
+
+
 class ScheduleInterviewIn(BaseModel):
     scheduled_at: datetime
     mode: str = Field("ai_screening", pattern="^(human|telephonic|ai_screening)$")
@@ -1226,6 +1235,9 @@ class ScheduleInterviewIn(BaseModel):
     # ai_screening: HR's own questions, asked after the introduction. Saved as
     # the job's default for its next interviews.
     custom_questions: List[str] = Field(default_factory=list, max_length=20)
+    # default: the AI's own questions | custom: only HR's | mixed: HR's, then
+    # the AI's. Omitted: mixed when questions are given, default otherwise.
+    question_mode: Optional[str] = Field(None, pattern="^(default|custom|mixed)$")
 
     @field_validator("custom_questions")
     @classmethod
@@ -1253,6 +1265,7 @@ def _serialize_interview(iv: models.Interview, contact_visible: bool = True) -> 
         "scheduled_at": _iso(iv.scheduled_at),
         "duration_minutes": iv.duration_minutes,
         "custom_questions": iv.custom_questions or [],
+        "question_mode": iv.question_mode or ("mixed" if iv.custom_questions else "default"),
         "interviewer_email": iv.interviewer_email if contact_visible else None,
         "meet_link": iv.meet_link,
         "calendar_event_id": iv.calendar_event_id,
@@ -1311,7 +1324,10 @@ def schedule_interview(
         interviewer_email=interviewer_email,
         status="scheduled",
         custom_questions=body.custom_questions if body.mode == "ai_screening" and body.custom_questions else None,
+        question_mode=_question_mode(body.question_mode, body.custom_questions) if body.mode == "ai_screening" else None,
     )
+    if iv.question_mode == "default":
+        iv.custom_questions = None
     if body.mode == "ai_screening" and job is not None:
         job.interview_questions = body.custom_questions or None
 

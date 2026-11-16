@@ -117,6 +117,7 @@ def generate_next_turn(
     resume_context: Optional[str] = None,
     time_budget: Optional[interview_pacing.TimeBudget] = None,
     custom_questions: Optional[List[str]] = None,
+    question_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Given the conversation so far, asks the LLM for the interviewer's next
@@ -131,6 +132,9 @@ def generate_next_turn(
     hr_question = interview_opening.custom_next(history, custom_questions)
     if hr_question and not (time_budget and interview_pacing.must_close(time_budget, candidate_turns)):
         return {"question": hr_question, "is_final": False}
+    if question_mode == "custom" and interview_opening.custom_done(history, custom_questions):
+        # Custom mode: HR's questions only, then a polite close.
+        return {"question": interview_opening.CUSTOM_CLOSING, "is_final": True}
     jd_context = f"The role's job description:\n{jd_text.strip()}\n" if jd_text else ""
     resume_ctx = f"The candidate's resume summary:\n{resume_context.strip()}\n" if resume_context else ""
 
@@ -221,6 +225,7 @@ async def stream_next_turn(
     timings: Optional[Dict[str, Any]] = None,
     time_budget: Optional[interview_pacing.TimeBudget] = None,
     custom_questions: Optional[List[str]] = None,
+    question_mode: Optional[str] = None,
 ):
     """Async generator of the interviewer's next line as text deltas, straight
     from the provider's token stream. `result` is filled with
@@ -240,6 +245,10 @@ async def stream_next_turn(
     if hr_question and not (time_budget and interview_pacing.must_close(time_budget, candidate_turns)):
         result.update({"is_final": False, "fallback": False})
         yield hr_question
+        return
+    if question_mode == "custom" and interview_opening.custom_done(history, custom_questions):
+        result.update({"is_final": True, "fallback": False})
+        yield interview_opening.CUSTOM_CLOSING
         return
     close = f"begin your reply with {FINAL_MARKER} and then thank them for their time in one or two sentences."
     if time_budget:

@@ -139,6 +139,10 @@ ACTION_VIEW_TIMELINE = "view_timeline"
 # one job or candidate, so it stays out of the interviewer role same as
 # ACTION_VIEW_TIMELINE does.
 ACTION_VIEW_ANALYTICS = "view_analytics"
+# The interview question bank: HR admins manage it; recruiters and hiring
+# managers see it and pick from it when scheduling; interviewers do neither.
+ACTION_VIEW_QUESTIONS = "view_questions"
+ACTION_MANAGE_QUESTIONS = "manage_questions"
 
 _ALL_HR_ACTIONS = frozenset({
     ACTION_VIEW, ACTION_CREATE_JOB, ACTION_EDIT_JOB, ACTION_UPLOAD, ACTION_ANALYZE, ACTION_DECIDE,
@@ -146,13 +150,13 @@ _ALL_HR_ACTIONS = frozenset({
 })
 
 ROLE_PERMISSIONS: Dict[str, frozenset] = {
-    HR_ADMIN: _ALL_HR_ACTIONS | {ACTION_MANAGE_USERS},
-    RECRUITER: _ALL_HR_ACTIONS,
+    HR_ADMIN: _ALL_HR_ACTIONS | {ACTION_MANAGE_USERS, ACTION_VIEW_QUESTIONS, ACTION_MANAGE_QUESTIONS},
+    RECRUITER: _ALL_HR_ACTIONS | {ACTION_VIEW_QUESTIONS},
     # A hiring manager works the jobs they own: decide and analyze on them, but
     # candidate intake (uploading resumes) stays with recruiting.
     HIRING_MANAGER: frozenset({
         ACTION_VIEW, ACTION_CREATE_JOB, ACTION_EDIT_JOB, ACTION_ANALYZE, ACTION_DECIDE,
-        ACTION_VIEW_TIMELINE, ACTION_VIEW_ANALYTICS,
+        ACTION_VIEW_TIMELINE, ACTION_VIEW_ANALYTICS, ACTION_VIEW_QUESTIONS,
     }),
     # Read-only, and only for candidates they are actually scheduled to interview.
     INTERVIEWER: frozenset({ACTION_VIEW}),

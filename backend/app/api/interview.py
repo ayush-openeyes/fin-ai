@@ -123,9 +123,11 @@ async def interview_turn(request: Request, payload: InterviewTurnRequest, db: Se
     history = _sanitize_history([t.model_dump() for t in payload.history])
     budget = None
     hr_questions: list = []
+    hr_mode = "default"
     if payload.session_id:
         budget = interview_pacing.time_budget(db, payload.session_id)
-        hr_questions = interview_pacing.custom_questions(db, payload.session_id)
+        hr_mode = interview_pacing.question_mode(db, payload.session_id)
+        hr_questions = interview_pacing.custom_questions(db, payload.session_id) if hr_mode != "default" else []
         session = db.get(models.ScreeningSession, payload.session_id)
         if session and session.status == "completed":
             raise HTTPException(status_code=409, detail="This interview has already been completed.")
@@ -142,7 +144,7 @@ async def interview_turn(request: Request, payload: InterviewTurnRequest, db: Se
         # as the LLM call takes. run_in_threadpool moves it off the loop.
         result = await run_in_threadpool(
             generate_next_turn, history, payload.role_title, payload.jd_text, payload.max_turns, payload.resume_context,
-            budget, hr_questions,
+            budget, hr_questions, hr_mode,
         )
         if result.get("question"):
             result["question"] = check_output(result["question"]).text
@@ -374,7 +376,8 @@ async def interview_websocket_endpoint(websocket: WebSocket, session_id: str):
         db = SessionLocal()
         try:
             budget = interview_pacing.time_budget(db, session_id)
-            hr_questions = interview_pacing.custom_questions(db, session_id)
+            hr_mode = interview_pacing.question_mode(db, session_id)
+            hr_questions = interview_pacing.custom_questions(db, session_id) if hr_mode != "default" else []
             session = db.get(models.ScreeningSession, session_id)
             if session and session.status == "completed":
                 await websocket.send_json({"type": "error", "message": "This interview has already been completed."})
@@ -389,7 +392,7 @@ async def interview_websocket_endpoint(websocket: WebSocket, session_id: str):
 
         if data.get("stream_llm"):
             turn_id = uuid.uuid4().hex[:12]
-            task = asyncio.create_task(_streamed_turn(data, history, turn_id, budget, hr_questions))
+            task = asyncio.create_task(_streamed_turn(data, history, turn_id, budget, hr_questions, hr_mode))
             tts_state["task"] = task
             # asyncio.wait, not await: barge-in cancels `task`, and that
             # must not propagate into (and kill) this turn task.
@@ -398,7 +401,7 @@ async def interview_websocket_endpoint(websocket: WebSocket, session_id: str):
 
         # 1. Generate text
         turn_result = await run_in_threadpool(
-            generate_next_turn, history, role_title, jd_text, max_turns, resume_context, budget, hr_questions
+            generate_next_turn, history, role_title, jd_text, max_turns, resume_context, budget, hr_questions, hr_mode
         )
         question = turn_result.get("question", "")
         if question:
@@ -436,7 +439,8 @@ async def interview_websocket_endpoint(websocket: WebSocket, session_id: str):
         await asyncio.wait({tts_task})
 
     async def _streamed_turn(
-        data: dict, history: list, turn_id: str, budget: Optional[dict] = None, hr_questions: Optional[list] = None
+        data: dict, history: list, turn_id: str, budget: Optional[dict] = None,
+        hr_questions: Optional[list] = None, hr_mode: Optional[str] = None,
     ) -> None:
         """LLM tokens -> sentences -> Kokoro -> WS, overlapped: the first
         sentence is spoken while the model is still writing the rest.
@@ -481,7 +485,7 @@ async def interview_websocket_endpoint(websocket: WebSocket, session_id: str):
         deltas = stream_next_turn(
             history, data.get("role_title", "the open role"), data.get("jd_text"),
             data.get("max_turns", 6), data.get("resume_context"), result=result, timings=timings,
-            time_budget=budget, custom_questions=hr_questions,
+            time_budget=budget, custom_questions=hr_questions, question_mode=hr_mode,
         )
         outcome = "completed"
         try:

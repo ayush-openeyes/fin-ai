@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Bot, CalendarDays, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, Loader2, Phone, Plus, Users,
   Video,
@@ -12,9 +12,9 @@ import { copyText } from "@/lib/clipboard";
 import { InterviewQa } from "@/components/interview/InterviewQa";
 import { downloadTranscript, transcriptFilename, transcriptText } from "@/lib/transcript";
 import {
-  errorMessage, getInterviewReport, scheduleInterview,
-  type Application360, type InterviewInfo, type InterviewMode, type InterviewReport, type ScheduleInterviewResponse,
-  type ScheduleStep,
+  QUESTION_MODE_LABELS, QUESTION_TYPE_LABELS, errorMessage, getInterviewReport, listBankQuestions, scheduleInterview,
+  type Application360, type BankQuestion, type InterviewInfo, type InterviewMode, type InterviewReport,
+  type QuestionMode, type QuestionType, type ScheduleInterviewResponse, type ScheduleStep,
 } from "@/lib/recruitmentApi";
 import { cn } from "@/lib/utils";
 import { HIRING_EDITS_IN_FINAI } from "@/app/(products)/recruitment/_components/ownership";
@@ -179,9 +179,41 @@ function ScheduleForm({
   const [duration, setDuration] = useState(30);
   const [interviewer, setInterviewer] = useState("");
   const [notes, setNotes] = useState("");
-  // One per line; starts from the questions last used for this job.
-  const [questions, setQuestions] = useState((data.job?.interview_questions ?? []).join("\n"));
-  const questionList = questions.split("\n").map((q) => q.trim()).filter(Boolean);
+  // HR's questions (0007447): picked from the question bank, plus any typed
+  // here. Starts from the questions last used for this job.
+  const jobDefaults = data.job?.interview_questions ?? [];
+  const [questionMode, setQuestionMode] = useState<QuestionMode>(jobDefaults.length ? "mixed" : "default");
+  const [bank, setBank] = useState<BankQuestion[]>([]);
+  const [bankType, setBankType] = useState<"" | QuestionType>("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [extra, setExtra] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    listBankQuestions({ role_id: data.job?.id })
+      .then((res) => {
+        if (cancelled) return;
+        setBank(res.questions);
+        const inBank = new Set(res.questions.map((q) => q.text));
+        setPicked(jobDefaults.filter((q) => inBank.has(q)));
+        setExtra(jobDefaults.filter((q) => !inBank.has(q)).join("\n"));
+      })
+      .catch(() => {
+        if (!cancelled) setExtra(jobDefaults.join("\n")); // no bank access: keep the typed list
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data.job?.id]);
+  const questionList = useMemo(() => {
+    const out: string[] = [];
+    for (const q of [...picked, ...extra.split("\n")]) {
+      const t = q.trim();
+      if (t && !out.includes(t)) out.push(t);
+    }
+    return out;
+  }, [picked, extra]);
+  const needsQuestions = mode === "ai_screening" && questionMode !== "default" && questionList.length === 0;
   const [addToCalendar, setAddToCalendar] = useState(true);
   const [sendEmail, setSendEmail] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -193,7 +225,7 @@ function ScheduleForm({
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!when || noPhone || noEmail) return;
+    if (!when || noPhone || noEmail || needsQuestions) return;
     setSaving(true);
     setError(null);
     try {
@@ -203,7 +235,8 @@ function ScheduleForm({
         duration_minutes: duration,
         interviewer_email: interviewer.trim() || undefined,
         notes: notes.trim() || undefined,
-        custom_questions: mode === "ai_screening" ? questionList.slice(0, 20) : undefined,
+        custom_questions: mode === "ai_screening" && questionMode !== "default" ? questionList.slice(0, 20) : undefined,
+        question_mode: mode === "ai_screening" ? questionMode : undefined,
         add_to_calendar: addToCalendar,
         send_invite_email: mode === "ai_screening" ? sendEmail : false,
       });
@@ -269,24 +302,95 @@ function ScheduleForm({
       </div>
 
       {mode === "ai_screening" && (
-        <div>
-          <label htmlFor="iv-questions" className={labelCls}>Your interview questions (optional)</label>
-          <textarea
-            id="iv-questions"
-            value={questions}
-            onChange={(e) => setQuestions(e.target.value)}
-            rows={4}
-            placeholder={"One question per line, e.g.\nWhy are you interested in this role?\nWhat is your notice period?"}
-            className={cn(inputCls, "h-auto py-2")}
-          />
-          <p className="mt-1 text-xs text-zinc-500">
-            The AI interviewer asks these word for word, in this order, right after the candidate introduces themselves,
-            then continues with its own questions for the rest of the time.
-            {questionList.length > 0 ? ` ${questionList.length} question${questionList.length === 1 ? "" : "s"}` : ""}
-            {questionList.length > 20 ? " — only the first 20 are used." : questionList.length > 0 ? "." : ""} Saved as
-            the default for this job.
-          </p>
-        </div>
+        <fieldset className="space-y-3">
+          <legend className={labelCls}>Interview questions</legend>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {(Object.keys(QUESTION_MODE_LABELS) as QuestionMode[]).map((m) => (
+              <label
+                key={m}
+                className={cn(
+                  "cursor-pointer rounded-md border p-2.5 text-[13px]",
+                  questionMode === m ? "border-zinc-900 bg-zinc-50" : "border-zinc-200 hover:border-zinc-400",
+                )}
+              >
+                <input
+                  type="radio"
+                  name="iv-question-mode"
+                  value={m}
+                  checked={questionMode === m}
+                  onChange={() => setQuestionMode(m)}
+                  className="mr-1.5"
+                />
+                <span className="font-medium text-zinc-900">{QUESTION_MODE_LABELS[m].label}</span>
+                <span className="mt-0.5 block text-xs text-zinc-500">{QUESTION_MODE_LABELS[m].hint}</span>
+              </label>
+            ))}
+          </div>
+
+          {questionMode !== "default" && (
+            <>
+              {bank.length > 0 && (
+                <div className="rounded-md border border-zinc-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 px-3 py-2">
+                    <span className="text-xs font-medium text-zinc-600">From the question bank</span>
+                    <select
+                      aria-label="Question type"
+                      value={bankType}
+                      onChange={(e) => setBankType(e.target.value as "" | QuestionType)}
+                      className={cn(inputCls, "h-8 w-auto text-xs")}
+                    >
+                      <option value="">All types</option>
+                      {(Object.keys(QUESTION_TYPE_LABELS) as QuestionType[]).map((t) => (
+                        <option key={t} value={t}>{QUESTION_TYPE_LABELS[t]}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <ul className="max-h-48 divide-y divide-zinc-100 overflow-y-auto">
+                    {bank
+                      .filter((q) => !bankType || q.interview_type === bankType)
+                      .map((q) => (
+                        <li key={q.id}>
+                          <label className="flex cursor-pointer items-start gap-2 px-3 py-2 text-[13px] text-zinc-800 hover:bg-zinc-50">
+                            <input
+                              type="checkbox"
+                              checked={picked.includes(q.text)}
+                              onChange={(e) =>
+                                setPicked((prev) => (e.target.checked ? [...prev, q.text] : prev.filter((t) => t !== q.text)))
+                              }
+                              className="mt-0.5"
+                            />
+                            <span className="min-w-0 flex-1">{q.text}</span>
+                            <span className="shrink-0 text-[11px] text-zinc-400">
+                              {QUESTION_TYPE_LABELS[q.interview_type] ?? q.interview_type}
+                              {q.role_title ? "" : " · all jobs"}
+                            </span>
+                          </label>
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              )}
+              <div>
+                <label htmlFor="iv-questions" className={labelCls}>
+                  {bank.length > 0 ? "Extra questions (optional)" : "Your questions"}
+                </label>
+                <textarea
+                  id="iv-questions"
+                  value={extra}
+                  onChange={(e) => setExtra(e.target.value)}
+                  rows={3}
+                  placeholder={"One question per line, e.g.\nWhat is your notice period?"}
+                  className={cn(inputCls, "h-auto py-2")}
+                />
+              </div>
+              <p className={cn("text-xs", needsQuestions ? "text-rose-600" : "text-zinc-500")}>
+                {needsQuestions
+                  ? "Pick or type at least one question for this mode."
+                  : `${questionList.length} question${questionList.length === 1 ? "" : "s"}, asked word for word in this order after the candidate introduces themselves${questionMode === "custom" ? "; the interview then closes" : ", then Fin AI continues with its own"}.${questionList.length > 20 ? " Only the first 20 are used." : ""} Saved as the default for this job.`}
+              </p>
+            </>
+          )}
+        </fieldset>
       )}
 
       <div>
@@ -334,7 +438,7 @@ function ScheduleForm({
 
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onCancel} className={btnSecondary}>Cancel</Button>
-        <Button type="submit" disabled={saving || noPhone || noEmail} className={btnPrimary}>
+        <Button type="submit" disabled={saving || noPhone || noEmail || needsQuestions} className={btnPrimary}>
           {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
           {saving ? "Scheduling…" : "Schedule interview"}
         </Button>
@@ -384,8 +488,13 @@ function ReportView({ report }: { report: InterviewReport }) {
         <InfoRow label="Scheduled for">{fmtDate(interview.scheduled_at)}</InfoRow>
         <InfoRow label="Type">{MODE_LABEL[interview.mode] || interview.mode}</InfoRow>
         <InfoRow label="Planned duration">{interview.duration_minutes ? `${interview.duration_minutes} min` : "—"}</InfoRow>
-        {interview.custom_questions && interview.custom_questions.length > 0 && (
-          <InfoRow label="Your questions">{`${interview.custom_questions.length} set by HR, asked after the introduction`}</InfoRow>
+        {interview.mode === "ai_screening" && (
+          <InfoRow label="Questions">
+            {QUESTION_MODE_LABELS[(interview.question_mode ?? "default") as QuestionMode]?.label ?? "Default questions"}
+            {interview.custom_questions && interview.custom_questions.length > 0
+              ? ` · ${interview.custom_questions.length} set by HR`
+              : ""}
+          </InfoRow>
         )}
         <InfoRow label="Actual duration">{fmtDuration(session?.duration_sec)}</InfoRow>
       </dl>
@@ -484,7 +593,7 @@ function ReportView({ report }: { report: InterviewReport }) {
           )}
         </div>
         {/* Each question with its answer, not a flat list of turns. */}
-        <InterviewQa turns={transcript} />
+        <InterviewQa turns={transcript} hrQuestions={interview.custom_questions ?? []} />
       </section>
 
       <section>

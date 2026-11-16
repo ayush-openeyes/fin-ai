@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Briefcase, Inbox, Workflow, BarChart3,
+  Briefcase, Inbox, Workflow, BarChart3, ListChecks,
   Loader2, RefreshCw, Database, LogOut, ChevronDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -148,6 +148,9 @@ function ShellContent({ children }: { children: React.ReactNode }) {
       ? [{ href: "/recruitment/inbox", label: "Review Inbox", icon: Inbox, active: pathname === "/recruitment/inbox" }]
       : []),
     { href: "/recruitment/workflows", label: "Workflows", icon: Workflow, active: pathname === "/recruitment/workflows" },
+    ...(value?.can("view_questions")
+      ? [{ href: "/recruitment/question-bank", label: "Question Bank", icon: ListChecks, active: pathname === "/recruitment/question-bank" }]
+      : []),
     ...(HIRING_EDITS_IN_FINAI && value?.can("view_analytics")
       ? [{ href: "/recruitment/analytics", label: "Analytics", icon: BarChart3, active: pathname === "/recruitment/analytics" }]
       : []),

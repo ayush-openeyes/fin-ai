@@ -7,7 +7,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 import os
 from .config import settings
-from .api import upload, query, rules, audio, fraud, interview, auth, telephonic, hiring, screening, orchestrator, mcp, observability, google_oauth, agent, whatsapp, voice, outcomes, feedback, evals, health, recruitment, recruitment_analytics, recordings
+from .api import upload, query, rules, audio, fraud, interview, auth, telephonic, hiring, screening, orchestrator, mcp, observability, google_oauth, agent, whatsapp, voice, outcomes, feedback, evals, health, recruitment, recruitment_analytics, recordings, question_bank
 from .api.deps import get_current_user
 from .database import engine
 from .rate_limit import limiter
@@ -97,6 +97,7 @@ async def lifespan(app: FastAPI):
             "screening_sessions": (
                 ("transcript", json_type), ("started_at", ts_type), ("completed_at", ts_type),
                 ("duration_minutes", "INTEGER"), ("custom_questions", json_type),
+                ("question_mode", "TEXT"),
             ),
             "applications": (
                 ("ingenium_stage", "TEXT"), ("evaluation_at", ts_type), ("offer_at", ts_type),
@@ -105,7 +106,7 @@ async def lifespan(app: FastAPI):
             "interviews": (
                 ("duration_minutes", "INTEGER"), ("calendar_html_link", "TEXT"),
                 ("status_detail", "TEXT"), ("completed_at", ts_type),
-                ("custom_questions", json_type),
+                ("custom_questions", json_type), ("question_mode", "TEXT"),
             ),
             "roles": (("interview_questions", json_type),),
         }
@@ -389,6 +390,7 @@ app.include_router(evals.router, prefix="/api/v1", dependencies=_auth_guard)
 app.include_router(agent.router, prefix="/api/v1", dependencies=_auth_guard)
 app.include_router(voice.router, prefix="/api/v1", dependencies=_auth_guard)
 app.include_router(recruitment.router, prefix="/api/v1", dependencies=_auth_guard)
+app.include_router(question_bank.router, prefix="/api/v1", dependencies=_auth_guard)
 app.include_router(recruitment_analytics.router, prefix="/api/v1", dependencies=_auth_guard)
 
 # Mounted at the root (not /api/v1) so the callback path matches
