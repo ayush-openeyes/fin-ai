@@ -1,7 +1,8 @@
-from sqlalchemy import Boolean, Column, String, Integer, DateTime, ForeignKey, JSON, Float, Text, UniqueConstraint, Index, text
+from sqlalchemy import Boolean, Column, LargeBinary, String, Integer, DateTime, ForeignKey, JSON, Float, Text, UniqueConstraint, Index, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from .database import Base
+from .field_crypto import HR_COMP, enc
 
 # ── Recruitment RBAC roles (User.role) ───────────────────────────────────
 # Kept here rather than in api/deps.py so the model layer, the service layer
@@ -80,7 +81,10 @@ class FraudScan(Base):
     file_path = Column(String)
     content_type = Column(String)  # "pdf" | "image"
     status = Column(String, default="uploaded")  # uploaded -> scanning -> complete -> error
-    result = Column("result", JSON, default={})
+    _result_plain = Column("result", JSON(none_as_null=True), default={})
+    result_enc = Column(LargeBinary, nullable=True)
+    result_secure = enc.encrypted_field("result_enc", kind="json")
+    result = enc.transitional_field("_result_plain", "result_secure")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 class IdentityRecord(Base):
@@ -103,10 +107,19 @@ class IdentityRecord(Base):
     email = Column(String, nullable=True)
     email_local_key = Column(String, index=True, nullable=True)  # normalized local-part blocking key
     email_domain = Column(String, index=True, nullable=True)
-    phone = Column(String, nullable=True)
+    _phone_plain = Column("phone", String, nullable=True)
+    phone_enc = Column(LargeBinary, nullable=True)
+    phone_secure = enc.encrypted_field("phone_enc")
+    phone = enc.transitional_field("_phone_plain", "phone_secure")
     phone_key = Column(String, index=True, nullable=True)  # last-7-digits blocking key
-    date_of_birth = Column(String, nullable=True)  # YYYY-MM-DD
-    bank_account_last4 = Column(String, nullable=True)
+    _date_of_birth_plain = Column("date_of_birth", String, nullable=True)  # YYYY-MM-DD
+    date_of_birth_enc = Column(LargeBinary, nullable=True)
+    date_of_birth_secure = enc.encrypted_field("date_of_birth_enc")
+    date_of_birth = enc.transitional_field("_date_of_birth_plain", "date_of_birth_secure")
+    _bank_account_last4_plain = Column("bank_account_last4", String, nullable=True)
+    bank_account_last4_enc = Column(LargeBinary, nullable=True)
+    bank_account_last4_secure = enc.encrypted_field("bank_account_last4_enc")
+    bank_account_last4 = enc.transitional_field("_bank_account_last4_plain", "bank_account_last4_secure")
     device_fingerprint_hash = Column(String, index=True, nullable=True)
     ip_hash = Column(String, index=True, nullable=True)
     resume_embedding = Column(JSON, nullable=True)  # list[float] (truncated precision)
@@ -149,7 +162,10 @@ class CallRecord(Base):
     candidate_name = Column(String)
     role_title = Column(String)
     status = Column(String, default="queued")  # queued -> ringing/in-progress -> completed/no-answer/busy/failed
-    transcript = Column(JSON, default=list)  # [{"role": "agent"|"candidate", "text": str}, ...]
+    _transcript_plain = Column("transcript", JSON(none_as_null=True), default=list)  # [{"role": "agent"|"candidate", "text": str}, ...]
+    transcript_enc = Column(LargeBinary, nullable=True)
+    transcript_secure = enc.encrypted_field("transcript_enc", kind="json")
+    transcript = enc.transitional_field("_transcript_plain", "transcript_secure")
     duration_sec = Column(Integer, nullable=True)
     error_message = Column(String, nullable=True)
     communication_score = Column(Integer, nullable=True)
@@ -171,7 +187,10 @@ class ScreeningSession(Base):
     # and every answer it received, [{"role": "interviewer"|"candidate",
     # "text": str}]. Evaluation scores THIS, not a transcript the browser
     # submits (services/interview_transcript.py).
-    transcript = Column(JSON, nullable=True)
+    _transcript_plain = Column("transcript", JSON(none_as_null=True), nullable=True)
+    transcript_enc = Column(LargeBinary, nullable=True)
+    transcript_secure = enc.encrypted_field("transcript_enc", kind="json")
+    transcript = enc.transitional_field("_transcript_plain", "transcript_secure")
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     # Set by a Screening Agent invite (a Recruitment interview keeps these on
@@ -765,7 +784,10 @@ class Candidate(Base):
     email_key = Column(String, nullable=True, index=True)   # lowercased, trimmed, gmail dots/+tags stripped
     name = Column(String, nullable=True)
     name_key = Column(String, nullable=True, index=True)    # lowercased, non-alpha stripped
-    phone = Column(String, nullable=True)
+    _phone_plain = Column("phone", String, nullable=True)
+    phone_enc = Column(LargeBinary, nullable=True)
+    phone_secure = enc.encrypted_field("phone_enc")
+    phone = enc.transitional_field("_phone_plain", "phone_secure")
     phone_key = Column(String, nullable=True, index=True)   # last 10 digits
     location = Column(String, nullable=True)
     current_role = Column(String, nullable=True)
@@ -784,7 +806,10 @@ class Candidate(Base):
     # through main.py's auth-gated GET /uploads/{path}, never a static mount.
     resume_file_path = Column(String, nullable=True)
     resume_filename = Column(String, nullable=True)
-    resume_text = Column(Text, nullable=True)
+    _resume_text_plain = Column("resume_text", Text, nullable=True)
+    resume_text_enc = Column(LargeBinary, nullable=True)
+    resume_text_secure = enc.encrypted_field("resume_text_enc")
+    resume_text = enc.transitional_field("_resume_text_plain", "resume_text_secure")
     source = Column(String, nullable=True)                   # "bulk_upload" | "manual" | ...
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -1030,7 +1055,10 @@ class Offer(Base):
     candidate_id = Column(String, ForeignKey("candidates.id"), nullable=False, index=True)
     job_id = Column(String, ForeignKey("roles.id"), nullable=False, index=True)
     status = Column(String, nullable=False, default="draft", index=True)  # draft | sent | accepted | rejected | rescinded
-    salary = Column(Float, nullable=True)
+    _salary_plain = Column("salary", Float, nullable=True)
+    salary_enc = Column(LargeBinary, nullable=True)
+    salary_secure = enc.encrypted_field("salary_enc", kind="json", domain=HR_COMP)
+    salary = enc.transitional_field("_salary_plain", "salary_secure")
     currency = Column(String, nullable=False, default="USD")
     equity = Column(String, nullable=True)
     role_title = Column(String, nullable=True)
@@ -1066,3 +1094,7 @@ class InterviewQuestion(Base):
     created_by = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+# Wrapped data keys for oe-crypto (oe-crypto/deploy/postgres/crypto_keys.sql).
+crypto_keys = enc.crypto_keys_table(Base.metadata)

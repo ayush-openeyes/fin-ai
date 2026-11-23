@@ -41,6 +41,8 @@ from .models import (
     IngeniumLink,
 )
 
+from ...field_crypto import lookup_key
+
 logger = logging.getLogger(__name__)
 
 
@@ -332,7 +334,7 @@ def _apply_identity(candidate: Candidate, info: Dict[str, Any], *, overwrite: bo
             setattr(candidate, column, value)
     candidate.email_key = rs.normalize_email(candidate.email) or candidate.email_key
     candidate.name_key = rs.normalize_name(candidate.name) or candidate.name_key
-    candidate.phone_key = rs.normalize_phone(candidate.phone) or candidate.phone_key
+    candidate.phone_key = lookup_key("phone", rs.normalize_phone(candidate.phone)) or candidate.phone_key
 
 
 def mirror_application(db: Session, org_id: int, data: Dict[str, Any], event_id: str) -> str:
@@ -358,7 +360,7 @@ def mirror_application(db: Session, org_id: int, data: Dict[str, Any], event_id:
 
     role = upsert_job(db, org_id, data.get("job") or {}, update_existing=False)
     email_key = rs.normalize_email(_clean(info.get("email")))
-    phone_key = rs.normalize_phone(_clean(info.get("phone"), 50))
+    phone_key = lookup_key("phone", rs.normalize_phone(_clean(info.get("phone"), 50)))
     name_key = rs.normalize_name(_clean(info.get("name"), 200))
     candidate = rs.find_matching_candidate(db, email_key=email_key, name_key=name_key, phone_key=phone_key)
     if candidate is None:

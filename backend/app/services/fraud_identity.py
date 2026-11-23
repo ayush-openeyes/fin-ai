@@ -51,6 +51,7 @@ from ..database import SessionLocal
 from ..models import IdentityRecord
 from . import fraud_llm
 from .llmops import trace_id_for
+from ..field_crypto import lookup_key
 
 FEATURE_NAMES = [
     "name_jaro_winkler", "name_token_sort", "phone_match", "email_local_similarity",
@@ -124,7 +125,8 @@ def _normalize_phone_digits(phone: str | None) -> str:
 
 def _phone_block_key(phone: str | None) -> str | None:
     digits = _normalize_phone_digits(phone)
-    return digits[-7:] if len(digits) >= 7 else None
+    # Blind index of the last 7 digits when encryption is on (app/field_crypto.py::lookup_key).
+    return lookup_key("phone7", digits[-7:]) if len(digits) >= 7 else None
 
 
 def _normalize_email(email: str | None) -> tuple[str | None, str | None]:

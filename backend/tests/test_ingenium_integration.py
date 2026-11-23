@@ -833,7 +833,8 @@ def test_candidate_without_resume_is_mirrored_unanalysed_and_linked_back(client,
     app = db.get(models.Application, link.local_id)
     cand = db.get(models.Candidate, app.candidate_id)
     assert (cand.name, cand.email, cand.phone, cand.source) == ("Ravan Kumar", "ravan@x.example", "+91 98765 43210", "ingenium")
-    assert cand.email_key == "ravan@x.example" and cand.phone_key == "9876543210"
+    from app.field_crypto import lookup_key  # digits when encryption is off, a blind index when on
+    assert cand.email_key == "ravan@x.example" and cand.phone_key == lookup_key("phone", "9876543210")
     assert app.stage == models.STAGE_APPLIED and app.analysis_status == "not_requested"
     assert app.ats_score is None and app.match_score is None  # no AI was run
     role = db.get(models.Role, app.job_id)

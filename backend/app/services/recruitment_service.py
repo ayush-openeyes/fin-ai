@@ -39,6 +39,8 @@ from ..models import (
 logger = logging.getLogger(__name__)
 
 
+from ..field_crypto import lookup_key
+
 # ── Stage dates (dashboard tracking columns) ───────────────────────────
 
 #: Milestone -> the Application column holding the first date it was reached.
@@ -916,7 +918,7 @@ def _process_claimed_upload(db: Session, upload: ResumeUpload) -> Dict[str, Any]
 
     email_key = normalize_email(fields.get("email"))
     name_key = normalize_name(fields.get("name"))
-    phone_key = normalize_phone(fields.get("phone"))
+    phone_key = lookup_key("phone", normalize_phone(fields.get("phone")))  # blind index when encryption is on
 
     # ── Existing AI: match against the JD, only when a new application will exist. ──
     candidate, existing_app = _resolve_existing(db, upload_id, job_id, email_key, name_key, phone_key)

@@ -121,6 +121,37 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[Lifespan Startup Warning] column check failed: {e}")
 
+    # 0a2. Field encryption (app/field_crypto.py): ciphertext columns, then init.
+    # Init is deliberately NOT wrapped: with FIELD_ENCRYPTION_MODE on and the KMS
+    # unusable, the app must refuse to start rather than store plaintext.
+    from sqlalchemy import inspect as _inspect2, text as _text2
+    binary = "BYTEA" if engine.dialect.name == "postgresql" else "BLOB"
+    enc_columns = {
+        "fraud_scans": ("result_enc",),
+        "identity_records": ("phone_enc", "date_of_birth_enc", "bank_account_last4_enc"),
+        "call_records": ("transcript_enc",),
+        "screening_sessions": ("transcript_enc",),
+        "candidates": ("phone_enc", "resume_text_enc"),
+        "offers": ("salary_enc",),
+    }
+    inspector2 = _inspect2(engine)
+    present = set(inspector2.get_table_names())
+    for table, cols in enc_columns.items():
+        if table not in present:
+            continue
+        existing = {c["name"] for c in inspector2.get_columns(table)}
+        for col in cols:
+            if col not in existing:
+                with engine.begin() as conn:
+                    conn.execute(_text2(f"ALTER TABLE {table} ADD COLUMN {col} {binary}"))
+                print(f"[Lifespan Startup] Added missing column {table}.{col}")
+    from .field_crypto import HR_COMP, SDK_AVAILABLE, enc as _enc
+    models.crypto_keys.metadata.create_all(bind=engine, tables=[models.crypto_keys])
+    if SDK_AVAILABLE:
+        print(f"[Lifespan Startup] field encryption: {_enc.init(engine, models.crypto_keys, extra_domains=(HR_COMP,))}")
+    else:
+        _enc.init(engine, models.crypto_keys)  # raises unless the mode is off
+
     # 0b. Tag demo-seeded candidates created before the seeders set
     # source="demo_seed", so Recruitment Analytics never counts them as real.
     # Exact, not heuristic: the real upload pipeline is the only other code

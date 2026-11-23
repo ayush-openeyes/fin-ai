@@ -1,0 +1,19 @@
+# Columns oe_crypto.lint may see as plaintext, with the reason (path-suffix :: column :: reason).
+backend/app/models.py :: ai_interview_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: ai_interview_score_is_real :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: ats_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: audio_quality_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: communication_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: confidence_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: date_of_birth :: legacy plaintext copy; encrypted into date_of_birth_enc, empty after contract
+backend/app/models.py :: jd_match_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: match_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: phone :: legacy plaintext copy; encrypted into phone_enc, empty after contract
+backend/app/models.py :: phone_key :: holds a blind index (HMAC) once encryption is on; see app/field_crypto.py::lookup_key
+backend/app/models.py :: relevance_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: salary :: legacy plaintext copy; encrypted into salary_enc, empty after contract
+backend/app/models.py :: score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: score_provenance :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: skill_match_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: telephonic_score :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
+backend/app/models.py :: telephonic_score_is_real :: AI screening score/flag: not encrypted in this wave (follow-up in docs/FIELD_ENCRYPTION.md)
