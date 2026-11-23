@@ -1,0 +1,29 @@
+# Field encryption (oe-crypto) for the finai-testing stack. Use together with the UAT file:
+#   FINAI_FIELD_ENCRYPTION_MODE=dual OE_KMS_ROLE_ID=<role id> \
+#     docker compose -f docker-compose.uat.yml -f docker-compose.uat.encryption.yml up -d backend celery-worker
+# Needs: the oe-crypto checkout, the testing OpenBao container `oe-openbao` on the external
+# `oe-kms` network, and fin-ai's AppRole secret in /etc/oe-crypto/fin-ai (oe-crypto/docs/TESTING_KMS.md).
+x-field-encryption: &field-encryption
+  environment:
+    FIELD_ENCRYPTION_MODE: ${FINAI_FIELD_ENCRYPTION_MODE:-off}
+    OE_KMS_ADDR: https://oe-openbao:8200
+    OE_KMS_MOUNT: transit-test
+    OE_KMS_ROLE_ID: ${OE_KMS_ROLE_ID:-}
+    OE_KMS_SECRET_ID_FILE: /run/oe-crypto/oe_kms_secret_id
+    OE_KMS_CACERT: /run/oe-crypto-ca/ca.pem
+    PYTHONPATH: /opt/oe-crypto
+  volumes:
+    - /srv/testing/internals/oe-crypto/python/src:/opt/oe-crypto:ro
+    - /etc/oe-crypto/fin-ai:/run/oe-crypto:ro
+    - /srv/openbao/tls/ca.pem:/run/oe-crypto-ca/ca.pem:ro
+  networks:
+    - default
+    - oe-kms
+
+services:
+  backend: *field-encryption
+  celery-worker: *field-encryption
+
+networks:
+  oe-kms:
+    external: true
