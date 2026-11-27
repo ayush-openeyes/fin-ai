@@ -6,6 +6,8 @@
  * errors are turned into sentences an HR user can act on rather than status
  * codes. */
 
+import type { ProctorFlagRow, ProctorSummary } from "@/components/interview/ProctoringFlags";
+
 import { getAuthHeaders, reportAuthExpired } from "@/lib/auth";
 import { getApiBaseUrl } from "@/lib/apiConfig";
 
@@ -268,6 +270,8 @@ export interface InterviewReport {
     integrity_score: number | null;
     proctor_flags_count: number | null;
     time_taken_sec: number | null;
+    proctor_flags?: ProctorFlagRow[];
+    proctor_summary?: ProctorSummary | null;
   } | null;
 }
 

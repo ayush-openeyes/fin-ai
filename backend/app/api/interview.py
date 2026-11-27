@@ -7,7 +7,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -66,6 +66,62 @@ class InterviewTurnRequest(BaseModel):
     session_id: Optional[str] = None
 
 
+class ProctorFlagDetail(BaseModel):
+    """One proctoring flag as the candidate's browser measured it
+    (hooks/useProctoring.ts). Client-reported, like the score: shown in the
+    report with that label, never used for anything automatic."""
+    type: str = Field(max_length=40)
+    offset_ms: int = Field(0, ge=0)
+    duration_ms: Optional[int] = Field(None, ge=0)
+    confidence: int = Field(0, ge=0, le=100)
+    reason: str = Field("", max_length=300)
+    question: Optional[int] = Field(None, ge=1, le=500)
+
+
+MAX_PROCTOR_FLAGS = 300
+
+
+def proctor_flag_report(flags: List[ProctorFlagDetail]) -> tuple[list, dict]:
+    """The stored per-flag list (with the points each cost, recomputed here
+    with the server's own caps) and a per-type summary for the report."""
+    from .screening import flag_points
+
+    ordered = sorted(flags[:MAX_PROCTOR_FLAGS], key=lambda f: f.offset_ms)
+    points = flag_points(ordered)
+    rows = [
+        {
+            "type": f.type,
+            "offset_sec": round(f.offset_ms / 1000, 1),
+            "duration_sec": round(f.duration_ms / 1000, 1) if f.duration_ms is not None else None,
+            "confidence": f.confidence,
+            "reason": f.reason.strip(),
+            "question": f.question,
+            "points": p,
+        }
+        for f, p in zip(ordered, points)
+    ]
+    by_type: dict = {}
+    for r in rows:
+        t = by_type.setdefault(r["type"], {"type": r["type"], "count": 0, "points": 0, "confidence_sum": 0})
+        t["count"] += 1
+        t["points"] += r["points"]
+        t["confidence_sum"] += r["confidence"]
+    summary_types = sorted(
+        ({"type": t["type"], "count": t["count"], "points": t["points"],
+          "avg_confidence": round(t["confidence_sum"] / t["count"])} for t in by_type.values()),
+        key=lambda t: (-t["points"], -t["count"]),
+    )
+    total = sum(points)
+    summary = {
+        "total_flags": len(rows),
+        "points_deducted": total,
+        "integrity_score": max(0, 100 - total),
+        "high_confidence_flags": sum(1 for r in rows if r["confidence"] >= 80),
+        "by_type": summary_types,
+    }
+    return rows, summary
+
+
 class InterviewEvaluationRequest(BaseModel):
     history: List[InterviewTurnIn]
     role_title: str = "the open role"
@@ -81,6 +137,8 @@ class InterviewEvaluationRequest(BaseModel):
     question_count: Optional[int] = None
     proctor_flags_count: Optional[int] = None
     integrity_score: Optional[int] = None
+    # Each flag with its confidence and reason (older clients send none).
+    proctor_flags: List[ProctorFlagDetail] = Field(default_factory=list, max_length=MAX_PROCTOR_FLAGS)
 
 
 def _serialize_interview_report(result: models.ScreeningResult) -> dict:
@@ -105,6 +163,8 @@ def _serialize_interview_report(result: models.ScreeningResult) -> dict:
         "question_count": details.get("question_count"),
         "proctor_flags_count": details.get("proctor_flags_count"),
         "integrity_score": details.get("integrity_score"),
+        "proctor_flags": details.get("proctor_flags") or [],
+        "proctor_summary": details.get("proctor_summary"),
         "screen_integrity": details.get("screen_integrity"),
         "report_id": result.id,
         "created_at": result.created_at.isoformat() if result.created_at else None,
@@ -236,6 +296,14 @@ async def interview_evaluate(
         evaluation["question_count"] = payload.question_count
         evaluation["proctor_flags_count"] = payload.proctor_flags_count
         evaluation["integrity_score"] = payload.integrity_score
+        proctor_flags, proctor_summary = (
+            proctor_flag_report(payload.proctor_flags) if payload.proctor_flags else ([], None)
+        )
+        if proctor_summary:
+            # The full log is authoritative over the live panel's count.
+            evaluation["proctor_flags_count"] = proctor_summary["total_flags"]
+        evaluation["proctor_flags"] = proctor_flags
+        evaluation["proctor_summary"] = proctor_summary
 
         audio_integrity = None
         screen_integrity = None
@@ -307,8 +375,10 @@ async def interview_evaluate(
                     "suggested_next_step": evaluation.get("suggested_next_step"),
                     "time_taken_sec": payload.time_taken_sec,
                     "question_count": payload.question_count,
-                    "proctor_flags_count": payload.proctor_flags_count,
+                    "proctor_flags_count": evaluation["proctor_flags_count"],
                     "integrity_score": payload.integrity_score,
+                    "proctor_flags": proctor_flags,
+                    "proctor_summary": proctor_summary,
                     "email": payload.email or (session.email if session else None),
                     # The conversation this report was scored on, and whether
                     # it's the server's own record (see interview_transcript).

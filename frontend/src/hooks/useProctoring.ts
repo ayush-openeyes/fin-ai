@@ -79,7 +79,36 @@ export interface ProctorFlag {
   type: FlagType;
   message: string;
   timestamp: number;
+  /** 0-100: how sure the detector is, from its own measurements (see
+   * each pushFlag call). Deliberate browser events are near 100; camera and
+   * microphone inferences are lower and capped below 100. */
+  confidence: number;
+  /** What exactly was measured, in plain words, for the report. */
+  reason: string;
+  /** How long the condition lasted before/while it was flagged, if known. */
+  durationMs: number | null;
+  /** Milliseconds since proctoring started. */
+  offsetMs: number;
+  /** Interview question being asked (1-based) when it happened, if known. */
+  question: number | null;
+  /** Points this flag took off the integrity score (after caps). */
+  points: number;
 }
+
+/** Everything a flag needs besides its type; measured at the detection site. */
+interface FlagDetail {
+  confidence: number;
+  reason: string;
+  durationMs?: number | null;
+}
+
+/** Whole interview, for the report. state.flags keeps only the latest 30 for
+ * the live UI, which lost earlier flags (and miscounted) in long interviews. */
+const MAX_FLAG_LOG = 300;
+
+const clampConfidence = (v: number, max = 99) => Math.round(Math.max(1, Math.min(max, v)));
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+const pct = (v: number) => `${Math.round(v * 100)}%`;
 
 export type ProctoringStatus = "idle" | "starting" | "live" | "error";
 
@@ -164,8 +193,9 @@ const FLAG_LABEL: Record<FlagType, string> = {
 };
 
 /** "speaking" = the AI interviewer is currently talking (candidate should be
- * quiet); "other" = any other phase (candidate is free to talk/make noise). */
-export type InterviewAudioPhase = "speaking" | "other";
+ * quiet); "answering" = the candidate is expected to talk (their own voice
+ * must not count as background noise); "other" = any other phase. */
+export type InterviewAudioPhase = "speaking" | "answering" | "other";
 
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
 
@@ -249,28 +279,62 @@ const CHIN = 152;
  * the candidate is looking straight at the camera. This is a head-pose
  * proxy for gaze, not true eye-tracking, but is cheap and robust for a POC.
  */
-function isLookingAwayFromLandmarks(
+// Wide enough for a normal seat: a webcam above the screen sees the nose
+// low while the candidate reads the screen, so vertical has more room.
+const H_MIN = 0.28, H_MAX = 0.72, V_MIN = 0.3, V_MAX = 0.82;
+
+interface HeadPose {
+  away: boolean;
+  /** How far outside the straight-ahead band, in face-width/height units (0 = inside). */
+  excess: number;
+  direction: "sideways" | "down" | "up" | null;
+  horizontalRatio: number;
+  verticalRatio: number;
+}
+
+function headPoseFromLandmarks(
   landmarks: FaceLandmarkerResult["faceLandmarks"][number],
-): boolean {
+): HeadPose | null {
   const nose = landmarks[NOSE_TIP];
   const leftOuter = landmarks[LEFT_EYE_OUTER];
   const rightOuter = landmarks[RIGHT_EYE_OUTER];
   const forehead = landmarks[FOREHEAD];
   const chin = landmarks[CHIN];
-  if (!nose || !leftOuter || !rightOuter || !forehead || !chin) return false;
+  if (!nose || !leftOuter || !rightOuter || !forehead || !chin) return null;
 
   const faceWidth = Math.abs(rightOuter.x - leftOuter.x);
   const faceHeight = Math.abs(chin.y - forehead.y);
-  if (faceWidth < 1e-4 || faceHeight < 1e-4) return false;
+  if (faceWidth < 1e-4 || faceHeight < 1e-4) return null;
 
   const horizontalRatio = (nose.x - leftOuter.x) / faceWidth;
   const verticalRatio = (nose.y - forehead.y) / faceHeight;
+  const hExcess = horizontalRatio < H_MIN ? H_MIN - horizontalRatio : horizontalRatio > H_MAX ? horizontalRatio - H_MAX : 0;
+  const vExcess = verticalRatio < V_MIN ? V_MIN - verticalRatio : verticalRatio > V_MAX ? verticalRatio - V_MAX : 0;
+  const direction = hExcess >= vExcess ? (hExcess > 0 ? "sideways" : null) : verticalRatio > V_MAX ? "down" : "up";
+  return {
+    away: hExcess > 0 || vExcess > 0,
+    excess: Math.max(hExcess, vExcess),
+    direction,
+    horizontalRatio,
+    verticalRatio,
+  };
+}
 
-  // Wide enough for a normal seat: a webcam above the screen sees the nose
-  // low while the candidate reads the screen, so vertical has more room.
-  const horizontalOff = horizontalRatio < 0.28 || horizontalRatio > 0.72;
-  const verticalOff = verticalRatio < 0.3 || verticalRatio > 0.82;
-  return horizontalOff || verticalOff;
+function isLookingAwayFromLandmarks(
+  landmarks: FaceLandmarkerResult["faceLandmarks"][number],
+): boolean {
+  return headPoseFromLandmarks(landmarks)?.away ?? false;
+}
+
+function faceArea(landmarks: FaceLandmarkerResult["faceLandmarks"][number]): number {
+  let minX = 1, minY = 1, maxX = 0, maxY = 0;
+  for (const p of landmarks) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return Math.max(0, maxX - minX) * Math.max(0, maxY - minY);
 }
 
 /**
@@ -326,6 +390,19 @@ export function useProctoring(sessionId?: string) {
   // Saccade tracking buffer for reading detection
   const irisRatiosRef = useRef<{ time: number; ratio: number }[]>([]);
 
+  // Full flag log for the report (state.flags is the live UI's last 30).
+  const flagLogRef = useRef<ProctorFlag[]>([]);
+  const questionRef = useRef<number | null>(null);
+  // Strongest head-pose deviation during the current looking-away spell.
+  const lookAwayPeakRef = useRef<HeadPose | null>(null);
+  // Second face's size relative to the main one, during the current multi-face spell.
+  const multiFaceSizeRef = useRef(0);
+  // RMS level sums during the current noise / cross-talk spell.
+  const noiseLevelRef = useRef({ sum: 0, n: 0 });
+  const crossTalkLevelRef = useRef({ sum: 0, n: 0 });
+  // The open tab-switch flag, so its duration is filled in when the candidate returns.
+  const awayFlagRef = useRef<{ id: string; since: number } | null>(null);
+
   // Ambient noise / cross-talk detection — a second, independent audio-only
   // stream from the video one (separate getUserMedia call), so camera and
   // mic permission/failure stay isolated from each other.
@@ -356,7 +433,7 @@ export function useProctoring(sessionId?: string) {
   });
   const [faceBoxes, setFaceBoxes] = useState<FaceBox[]>([]);
 
-  const pushFlag = useCallback((type: FlagType) => {
+  const pushFlag = useCallback((type: FlagType, detail: FlagDetail): string => {
     const cap = FLAG_PENALTY_CAP[type];
     const already = deductedRef.current[type] ?? 0;
     let penalty = cap === undefined ? FLAG_PENALTY[type] : Math.max(0, Math.min(FLAG_PENALTY[type], cap - already));
@@ -369,13 +446,21 @@ export function useProctoring(sessionId?: string) {
       penalty = Math.max(0, Math.min(penalty, EYE_PENALTY_CAP - eyes));
     }
     deductedRef.current[type] = already + penalty;
+    const now = Date.now();
+    const flag: ProctorFlag = {
+      id: `${type}-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      type,
+      message: FLAG_LABEL[type],
+      timestamp: now,
+      confidence: clampConfidence(detail.confidence),
+      reason: detail.reason.slice(0, 300),
+      durationMs: detail.durationMs ?? null,
+      offsetMs: startedAtRef.current ? now - startedAtRef.current : 0,
+      question: questionRef.current,
+      points: penalty,
+    };
+    if (flagLogRef.current.length < MAX_FLAG_LOG) flagLogRef.current.push(flag);
     setState((prev) => {
-      const flag: ProctorFlag = {
-        id: `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        type,
-        message: FLAG_LABEL[type],
-        timestamp: Date.now(),
-      };
       return {
         ...prev,
         integrityScore: Math.max(0, prev.integrityScore - penalty),
@@ -391,6 +476,15 @@ export function useProctoring(sessionId?: string) {
           : prev,
       );
     }, 2600);
+    return flag.id;
+  }, []);
+
+  /** Fill in a flag's duration once the condition ends (e.g. back on the tab). */
+  const finishFlag = useCallback((id: string, durationMs: number, reason?: string) => {
+    const f = flagLogRef.current.find((x) => x.id === id);
+    if (!f) return;
+    f.durationMs = durationMs;
+    if (reason) f.reason = reason.slice(0, 300);
   }, []);
 
   const detectLoop = useCallback(() => {
@@ -427,13 +521,29 @@ export function useProctoring(sessionId?: string) {
 
         // ---- multi-face ----
         if (faces.length > 1) {
-          if (multiFaceSinceRef.current === null) multiFaceSinceRef.current = wallClock;
+          if (multiFaceSinceRef.current === null) {
+            multiFaceSinceRef.current = wallClock;
+            multiFaceSizeRef.current = 0;
+          }
+          // A real second person is usually a sizeable face; posters,
+          // photos and reflections are small. Track the largest seen.
+          const areas = faces.map(faceArea).sort((a, b) => b - a);
+          if (areas[0] > 0) multiFaceSizeRef.current = Math.max(multiFaceSizeRef.current, areas[1] / areas[0]);
+          const sustainedFor = wallClock - multiFaceSinceRef.current;
           if (
-            wallClock - multiFaceSinceRef.current > MULTI_FACE_SUSTAIN_MS &&
+            sustainedFor > MULTI_FACE_SUSTAIN_MS &&
             wallClock - lastMultiFaceFlagRef.current > SOFT_RE_FLAG_INTERVAL_MS
           ) {
             lastMultiFaceFlagRef.current = wallClock;
-            pushFlag("multi_face");
+            const size = multiFaceSizeRef.current;
+            pushFlag("multi_face", {
+              // 50 base + up to 35 for a full-size second face + up to 14 for duration.
+              confidence: 50 + 35 * Math.min(1, size / 0.4) + 14 * Math.min(1, (sustainedFor - MULTI_FACE_SUSTAIN_MS) / 7000),
+              reason:
+                `${faces.length} faces in view for ${secs(sustainedFor)}; the second face is ${pct(size)} the size of the main one` +
+                (size < 0.15 ? " (small: could be a photo, poster or reflection)" : ""),
+              durationMs: sustainedFor,
+            });
           }
         } else {
           multiFaceSinceRef.current = null;
@@ -448,7 +558,12 @@ export function useProctoring(sessionId?: string) {
             wallClock - lastNoFaceFlagRef.current > SOFT_RE_FLAG_INTERVAL_MS
           ) {
             lastNoFaceFlagRef.current = wallClock;
-            pushFlag("no_face");
+            pushFlag("no_face", {
+              // Already past an 8 s grace; longer absences are more certain.
+              confidence: 72 + 25 * Math.min(1, (sustainedFor - NO_FACE_GRACE_MS) / 12000),
+              reason: `No face in the camera view for ${secs(sustainedFor)} (left the seat, camera covered or turned, or very poor lighting)`,
+              durationMs: sustainedFor,
+            });
           }
         } else {
           noFaceSinceRef.current = null;
@@ -476,18 +591,31 @@ export function useProctoring(sessionId?: string) {
         setFaceBoxes(boxes);
 
         if (faces.length === 1) {
-          lookingAway = isLookingAwayFromLandmarks(faces[0]);
-          if (lookingAway) {
+          const pose = headPoseFromLandmarks(faces[0]);
+          lookingAway = pose?.away ?? false;
+          if (lookingAway && pose) {
             if (lookingAwaySinceRef.current === null) {
               lookingAwaySinceRef.current = wallClock;
+              lookAwayPeakRef.current = null;
             }
+            if (!lookAwayPeakRef.current || pose.excess > lookAwayPeakRef.current.excess) lookAwayPeakRef.current = pose;
             const sustainedFor = wallClock - lookingAwaySinceRef.current;
             if (
               sustainedFor > LOOKING_AWAY_GRACE_MS &&
               wallClock - lastLookAwayFlagRef.current > SOFT_RE_FLAG_INTERVAL_MS
             ) {
               lastLookAwayFlagRef.current = wallClock;
-              pushFlag("looking_away");
+              const peak = lookAwayPeakRef.current ?? pose;
+              const where =
+                peak.direction === "sideways"
+                  ? `turned sideways (head position ${pct(peak.horizontalRatio)} across the face; straight ahead is ${pct(H_MIN)}-${pct(H_MAX)})`
+                  : `tilted ${peak.direction} (head position ${pct(peak.verticalRatio)} down the face; straight ahead is ${pct(V_MIN)}-${pct(V_MAX)})`;
+              pushFlag("looking_away", {
+                // Head pose stands in for gaze, so this is capped at 90.
+                confidence: Math.min(90, 45 + 30 * Math.min(1, peak.excess / 0.15) + 15 * Math.min(1, (sustainedFor - LOOKING_AWAY_GRACE_MS) / 10000)),
+                reason: `Head ${where} for ${secs(sustainedFor)}`,
+                durationMs: sustainedFor,
+              });
             }
           } else {
             lookingAwaySinceRef.current = null;
@@ -517,7 +645,13 @@ export function useProctoring(sessionId?: string) {
                 isReading = true;
                 if (wallClock - lastReadingFlagRef.current > SOFT_RE_FLAG_INTERVAL_MS) {
                   lastReadingFlagRef.current = wallClock;
-                  pushFlag("reading_detected");
+                  const span = irisRatiosRef.current[irisRatiosRef.current.length - 1].time - irisRatiosRef.current[0].time;
+                  pushFlag("reading_detected", {
+                    // More sweeps and a wider range look more like reading; capped at 90.
+                    confidence: Math.min(90, 40 + 4 * (shifts - 6) + 60 * (diff - 0.2)),
+                    reason: `Eyes swept side to side ${shifts} times in ${secs(span)} across ${pct(diff)} of the eye's width (a pattern typical of reading text)`,
+                    durationMs: span,
+                  });
                 }
               }
             }
@@ -565,29 +699,57 @@ export function useProctoring(sessionId?: string) {
     if (isSpeakingPhase) {
       noiseSinceRef.current = null;
       if (rms > CROSS_TALK_RMS_THRESHOLD) {
-        if (crossTalkSinceRef.current === null) crossTalkSinceRef.current = wallClock;
+        if (crossTalkSinceRef.current === null) {
+          crossTalkSinceRef.current = wallClock;
+          crossTalkLevelRef.current = { sum: 0, n: 0 };
+        }
+        crossTalkLevelRef.current.sum += rms;
+        crossTalkLevelRef.current.n += 1;
         const sustainedFor = wallClock - crossTalkSinceRef.current;
         if (
           sustainedFor > CROSS_TALK_SUSTAINED_MS &&
           wallClock - lastCrossTalkFlagRef.current > AUDIO_RE_FLAG_INTERVAL_MS
         ) {
           lastCrossTalkFlagRef.current = wallClock;
-          pushFlag("cross_talk");
+          const lvl = crossTalkLevelRef.current;
+          const ratio = lvl.sum / Math.max(1, lvl.n) / CROSS_TALK_RMS_THRESHOLD;
+          pushFlag("cross_talk", {
+            // Speaker echo can also cause this, so it is capped at 90.
+            confidence: Math.min(90, 50 + 25 * Math.min(1, (ratio - 1) / 2) + 15 * Math.min(1, (sustainedFor - CROSS_TALK_SUSTAINED_MS) / 3000)),
+            reason: `Sound at ${ratio.toFixed(1)}x the talk threshold for ${secs(sustainedFor)} while the interviewer was speaking (someone talking over it, or speaker echo)`,
+            durationMs: sustainedFor,
+          });
         }
       } else {
         crossTalkSinceRef.current = null;
       }
+    } else if (interviewAudioPhaseRef.current === "answering") {
+      // The candidate is meant to be talking: their own voice is not noise.
+      crossTalkSinceRef.current = null;
+      noiseSinceRef.current = null;
     } else {
       crossTalkSinceRef.current = null;
       if (rms > NOISE_RMS_THRESHOLD) {
-        if (noiseSinceRef.current === null) noiseSinceRef.current = wallClock;
+        if (noiseSinceRef.current === null) {
+          noiseSinceRef.current = wallClock;
+          noiseLevelRef.current = { sum: 0, n: 0 };
+        }
+        noiseLevelRef.current.sum += rms;
+        noiseLevelRef.current.n += 1;
         const sustainedFor = wallClock - noiseSinceRef.current;
         if (
           sustainedFor > NOISE_SUSTAINED_MS &&
           wallClock - lastNoiseFlagRef.current > AUDIO_RE_FLAG_INTERVAL_MS
         ) {
           lastNoiseFlagRef.current = wallClock;
-          pushFlag("background_noise");
+          const lvl = noiseLevelRef.current;
+          const ratio = lvl.sum / Math.max(1, lvl.n) / NOISE_RMS_THRESHOLD;
+          pushFlag("background_noise", {
+            // A microphone can't tell a TV from a fan or traffic: capped at 80.
+            confidence: Math.min(80, 40 + 25 * Math.min(1, (ratio - 1) / 2) + 15 * Math.min(1, (sustainedFor - NOISE_SUSTAINED_MS) / 6000)),
+            reason: `Sound at ${ratio.toFixed(1)}x the noise threshold for ${secs(sustainedFor)} while nobody was meant to be speaking`,
+            durationMs: sustainedFor,
+          });
         }
       } else {
         noiseSinceRef.current = null;
@@ -630,6 +792,8 @@ export function useProctoring(sessionId?: string) {
 
   const start = useCallback(async () => {
     deductedRef.current = {};
+    flagLogRef.current = [];
+    awayFlagRef.current = null;
     lastMultiScreenFlagRef.current = 0;
     focusHoldsRef.current = 0;
     focusHoldUntilRef.current = 0;
@@ -742,28 +906,43 @@ export function useProctoring(sessionId?: string) {
       blurTimer = null;
     };
     const focusHeld = () => focusHoldsRef.current > 0 || Date.now() < focusHoldUntilRef.current;
-    const flagTabSwitch = () => {
+    const flagTabSwitch = (hidden: boolean, awaySince: number) => {
       clearBlurTimer();
       if (focusHeld()) return;
       const now = Date.now();
       if (now - lastTabFlagRef.current < 800) return;
       lastTabFlagRef.current = now;
       setState((prev) => ({ ...prev, tabSwitchCount: prev.tabSwitchCount + 1 }));
-      pushFlag("tab_switch");
+      const id = pushFlag("tab_switch", hidden
+        ? { confidence: 99, reason: "The interview tab was hidden (switched to another tab or minimised the window)" }
+        : { confidence: 85, reason: `The interview window lost focus for over ${secs(BLUR_GRACE_MS)} (another app or window was in front)` });
+      awayFlagRef.current = { id, since: awaySince };
+    };
+    // Back on the interview: record how long the candidate was away.
+    const closeAwayFlag = () => {
+      const open = awayFlagRef.current;
+      if (!open) return;
+      awayFlagRef.current = null;
+      finishFlag(open.id, Date.now() - open.since);
     };
 
     const onVisibilityChange = () => {
-      if (document.hidden) flagTabSwitch();
+      if (document.hidden) flagTabSwitch(true, Date.now());
+      else closeAwayFlag();
     };
     const onBlur = () => {
       if (focusHeld()) return;
       clearBlurTimer();
+      const since = Date.now();
       blurTimer = window.setTimeout(() => {
         blurTimer = null;
-        if (!document.hasFocus()) flagTabSwitch();
+        if (!document.hasFocus()) flagTabSwitch(false, since);
       }, BLUR_GRACE_MS);
     };
-    const onFocus = () => clearBlurTimer();
+    const onFocus = () => {
+      clearBlurTimer();
+      closeAwayFlag();
+    };
 
     // 2. DevTools shortcut interceptor (F12, Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+Shift+C, Ctrl+U)
     const onKeyDown = (e: KeyboardEvent) => {
@@ -778,7 +957,11 @@ export function useProctoring(sessionId?: string) {
         if (now - lastDevToolsFlagRef.current > 2000) {
           lastDevToolsFlagRef.current = now;
           setState((prev) => ({ ...prev, devtoolsCount: prev.devtoolsCount + 1 }));
-          pushFlag("devtools_opened");
+          const combo = isF12 ? "F12" : `${e.metaKey ? "Cmd" : "Ctrl"}${e.shiftKey ? "+Shift" : ""}+${e.key.toUpperCase()}`;
+          pushFlag("devtools_opened", {
+            confidence: 95,
+            reason: `Pressed ${combo}, a developer-tools / view-source shortcut (blocked: nothing opened)`,
+          });
         }
       }
     };
@@ -795,7 +978,12 @@ export function useProctoring(sessionId?: string) {
       if (now - lastPasteFlagRef.current > 2000) {
         lastPasteFlagRef.current = now;
         setState((prev) => ({ ...prev, pasteCount: prev.pasteCount + 1 }));
-        pushFlag("paste_attempt");
+        // Only the length is kept, never the pasted text.
+        const chars = e.clipboardData?.getData("text")?.length ?? 0;
+        pushFlag("paste_attempt", {
+          confidence: 99,
+          reason: chars > 0 ? `Pasted ${chars} characters into the interview page` : "Pasted into the interview page",
+        });
       }
     };
 
@@ -809,7 +997,10 @@ export function useProctoring(sessionId?: string) {
           if (lastMultiScreenFlagRef.current === 0) {
             lastMultiScreenFlagRef.current = now;
             setState((prev) => ({ ...prev, isMultiScreen: true }));
-            pushFlag("multi_screen");
+            pushFlag("multi_screen", {
+              confidence: 95,
+              reason: "The browser reports an extended desktop (a second display is connected)",
+            });
           }
         }
       } catch {}
@@ -835,7 +1026,7 @@ export function useProctoring(sessionId?: string) {
       window.removeEventListener("paste", onPaste);
       clearInterval(multiScreenInterval);
     };
-  }, [state.status, pushFlag]);
+  }, [state.status, pushFlag, finishFlag]);
 
   // Periodic Telemetry sync to Backend
   useEffect(() => {
@@ -896,5 +1087,16 @@ export function useProctoring(sessionId?: string) {
     };
   }, []);
 
-  return { videoRef, state, faceBoxes, start, stop, notifyInterviewPhase, holdFocusChecks };
+  /** Tell proctoring which question (1-based) is being asked, for the report. */
+  const setCurrentQuestion = useCallback((n: number | null) => {
+    questionRef.current = n;
+  }, []);
+
+  /** Every flag of this interview, oldest first, for the final report. */
+  const getFlagLog = useCallback((): ProctorFlag[] => flagLogRef.current.map((f) => ({ ...f })), []);
+
+  return {
+    videoRef, state, faceBoxes, start, stop, notifyInterviewPhase, holdFocusChecks,
+    setCurrentQuestion, getFlagLog,
+  };
 }

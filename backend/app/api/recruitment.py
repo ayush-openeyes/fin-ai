@@ -1507,6 +1507,8 @@ def interview_report(
                 "integrity_score": d.get("integrity_score"),
                 "proctor_flags_count": d.get("proctor_flags_count"),
                 "time_taken_sec": d.get("time_taken_sec"),
+                "proctor_flags": d.get("proctor_flags") or [],
+                "proctor_summary": d.get("proctor_summary"),
             }
         elif session and session.transcript:
             report["transcript"] = session.transcript

@@ -3,6 +3,7 @@
 import { Award, AlertTriangle, Check, X, ShieldAlert } from "lucide-react";
 import type { EvaluationResult } from "./types";
 import FeedbackButtons from "@/components/FeedbackButtons";
+import { ProctoringFlags } from "@/components/interview/ProctoringFlags";
 import AudioIntegrity from "./AudioIntegrity";
 import ScreenIntegrity from "./ScreenIntegrity";
 import InterviewRecordings from "./InterviewRecordings";
@@ -195,6 +196,12 @@ export default function InterviewReport({
           <span className="font-semibold text-zinc-600">{evaluation.integrity_score}/100</span>
         </div>
       )}
+
+      <ProctoringFlags
+        flags={evaluation.proctor_flags}
+        summary={evaluation.proctor_summary}
+        clientScore={evaluation.integrity_score}
+      />
 
       {transcript && transcript.length > 0 && (
         <div className="mt-6">

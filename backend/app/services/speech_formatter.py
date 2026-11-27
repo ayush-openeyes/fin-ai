@@ -8,7 +8,7 @@ millisecond.
 """
 
 import re
-from typing import Iterator, List
+from typing import Iterator, List, Optional
 
 # Markdown / structured-output noise that should never be read aloud.
 _CODE_FENCE = re.compile(r"```.*?```", re.DOTALL)
@@ -94,6 +94,26 @@ MAX_CHUNK_CHARS = 220   # split run-ons at a clause boundary
 # the opening clause's synthesis time.
 FIRST_CHUNK_MAX_CHARS = 110
 _FIRST_SPLIT_MIN_CHARS = 25  # never split off an opener shorter than this
+
+# Gapless playback. Chunk N+1 is synthesized while chunk N plays, so it must
+# be ready before chunk N ends. Measured on the shared server CPU (Kokoro,
+# 2026-11-26/27): audio is ~55 ms per character, synthesis 12-25 ms per
+# character depending on load. A short opener ("Thanks for sharing that.",
+# 1.5 s) followed by a long question (5.9 s, 2.3-3.2 s to synthesize) left
+# up to 1.7 s of silence mid-question. So each chunk may be at most
+# RAMP_FACTOR times the previous one; longer text is split at a natural
+# pause. 1.8 keeps a margin under the slowest rate seen (55/25 = 2.2).
+RAMP_FACTOR = 1.8
+RAMP_MIN_CHARS = 50       # never cap tighter: <= ~1.2 s to synthesize even when loaded
+_RAMP_MIN_PIECE = 15      # never produce a piece (head or rest) shorter than this
+# Words a speaker naturally pauses before; used to split a sentence that has
+# no clause punctuation where it is needed.
+_PHRASE_STARTERS = frozenset({
+    "and", "but", "or", "so", "where", "when", "which", "that", "who", "whom", "whose",
+    "while", "because", "if", "although", "though", "unless", "since", "whether",
+    "to", "for", "with", "in", "on", "about", "from", "during", "after", "before",
+    "how", "what", "why", "into", "through", "including", "like",
+})
 
 
 def format_for_speech(text: str) -> str:
@@ -184,13 +204,25 @@ class SentenceChunker:
         self._buffer = ""
         self._held = ""
         self._emitted = False
+        self._last_len = 0  # length of the last chunk yielded (see RAMP_FACTOR)
 
     def _pieces(self, text: str) -> List[str]:
         if not self._emitted:
             self._emitted = True
             first = _split_first(text)
-            return [first[0], *(_split_long(first[1]) if len(first) > 1 else [])]
-        return _split_long(text)
+            raw = [first[0], *(_split_long(first[1]) if len(first) > 1 else [])]
+        else:
+            raw = _split_long(text)
+        out: List[str] = []
+        for piece in raw:
+            if self._last_len == 0:  # the very first chunk: no previous one to cover it
+                out.append(piece)
+                self._last_len = len(piece)
+                continue
+            for part in _ramp_split(piece, self._last_len):
+                out.append(part)
+                self._last_len = len(part)
+        return out
 
     def feed(self, delta: str) -> Iterator[str]:
         self._buffer += delta
@@ -246,9 +278,60 @@ def _split_first(sentence: str) -> List[str]:
     for m in _CLAUSE_BREAK.finditer(sentence):
         if _FIRST_SPLIT_MIN_CHARS <= m.start() <= FIRST_CHUNK_MAX_CHARS:
             cut = m
-    if cut is None:
+    if cut is not None:
+        return [sentence[: cut.start()].strip(), sentence[cut.end():].strip()]
+    # No clause punctuation in range ("Okay. How do you decide which tests to
+    # automate first when you join a project that has ..."): split before a
+    # word a speaker pauses at instead, so the first audio is not the whole
+    # question's synthesis (measured 2-3 s).
+    phrase = None
+    for m in re.finditer(r"\s+(\S+)", sentence):
+        word = m.group(1).strip("\"'(").lower()
+        if word in _PHRASE_STARTERS and _FIRST_SPLIT_MIN_CHARS <= m.start() <= FIRST_CHUNK_MAX_CHARS:
+            phrase = m.start()
+    if phrase is None:
         return [sentence]
-    return [sentence[: cut.start()].strip(), sentence[cut.end():].strip()]
+    return [sentence[:phrase].strip(), sentence[phrase:].strip()]
+
+
+def _ramp_head_cut(piece: str, limit: int) -> Optional[int]:
+    """Where to end the head of `piece` so it is at most `limit` chars:
+    the last clause break that fits, else the last space before a phrase
+    starter word. None when there's no natural pause in range."""
+    lo, hi = _RAMP_MIN_PIECE, min(limit, len(piece) - _RAMP_MIN_PIECE)
+    if hi < lo:
+        return None
+    best = None
+    for m in _CLAUSE_BREAK.finditer(piece):
+        if lo <= m.start() <= hi:
+            best = m.start()
+    if best is not None:
+        return best
+    for m in re.finditer(r"\s+(\S+)", piece):
+        word = m.group(1).strip("\"'(").lower()
+        if word in _PHRASE_STARTERS and lo <= m.start() <= hi:
+            best = m.start()
+    return best
+
+
+def _ramp_split(piece: str, prev_len: int) -> List[str]:
+    """Split `piece` so each part is at most RAMP_FACTOR x the part before it
+    (the first part is compared with `prev_len`). Splits only at natural
+    pauses; text with none is left whole rather than cut mid-phrase."""
+    parts: List[str] = []
+    rest = piece
+    while True:
+        limit = max(RAMP_MIN_CHARS, int(prev_len * RAMP_FACTOR))
+        if len(rest) <= limit:
+            break
+        cut = _ramp_head_cut(rest, limit)
+        if cut is None:
+            break
+        head, rest = rest[:cut].strip(), rest[cut:].strip()
+        parts.append(head)
+        prev_len = len(head)
+    parts.append(rest)
+    return parts
 
 
 def speech_chunks(text: str) -> List[str]:

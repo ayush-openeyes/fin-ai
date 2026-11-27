@@ -1,3 +1,5 @@
+import type { ProctorFlagRow, ProctorSummary } from "@/components/interview/ProctoringFlags";
+
 export interface TranscriptTurn {
   id: string;
   role: "interviewer" | "candidate";
@@ -38,6 +40,9 @@ export interface EvaluationResult {
   question_count: number | null;
   proctor_flags_count: number | null;
   integrity_score: number | null;
+  /** Each flag with confidence and reason; absent on older reports. */
+  proctor_flags?: ProctorFlagRow[];
+  proctor_summary?: ProctorSummary | null;
   report_id?: string;
   created_at?: string | null;
   candidate_name?: string | null;

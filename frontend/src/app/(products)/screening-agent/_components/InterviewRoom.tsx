@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 import { getAuthHeaders } from "@/lib/auth";
 import { getApiBaseUrl } from "@/lib/apiConfig";
 import { RecordingUploader } from "@/lib/recordingUpload";
-import { countedAnswers } from "@/lib/transcript";
+import { countedAnswers, questionAnswerPairs } from "@/lib/transcript";
 
 const API_URL = getApiBaseUrl();
 const INTERVIEWER_NAME = "Ayush";
@@ -207,6 +207,7 @@ export default function InterviewRoom({
   const {
     videoRef, state: proctoring, faceBoxes,
     start: startProctoring, stop: stopProctoring, notifyInterviewPhase, holdFocusChecks,
+    setCurrentQuestion, getFlagLog,
   } = useProctoring(sessionId);
   const videoContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -466,8 +467,17 @@ export default function InterviewRoom({
   // Tell the proctoring hook whenever the AI interviewer starts/stops
   // talking, so its audio monitor can apply the stricter cross-talk check.
   useEffect(() => {
-    notifyInterviewPhase(phase === "speaking" ? "speaking" : "other");
+    notifyInterviewPhase(
+      phase === "speaking" ? "speaking" : phase === "listening" || phase === "recording" ? "answering" : "other",
+    );
   }, [phase, notifyInterviewPhase]);
+
+  // Which question each proctoring flag happened during; same numbering as
+  // the report's Q&A list (questionAnswerPairs), so "Q3" matches there.
+  useEffect(() => {
+    const n = questionAnswerPairs(transcript).length;
+    setCurrentQuestion(n > 0 ? n : null);
+  }, [transcript, setCurrentQuestion]);
 
   // Tag the speaker-monitor stream with who should be talking: a voice that
   // doesn't match the candidate while the AI speaks may be the interviewer's
@@ -711,8 +721,18 @@ export default function InterviewRoom({
               email: email || undefined,
               time_taken_sec: startedAtRef.current ? Math.round((Date.now() - startedAtRef.current) / 1000) : null,
               question_count: countedAnswers(history),
-              proctor_flags_count: proctoring.flags.length,
+              // The whole interview's flags (proctoring.flags is only the
+              // live panel's latest 30, which undercounted long interviews).
+              proctor_flags_count: getFlagLog().length,
               integrity_score: proctoring.integrityScore,
+              proctor_flags: getFlagLog().map((f) => ({
+                type: f.type,
+                offset_ms: f.offsetMs,
+                duration_ms: f.durationMs,
+                confidence: f.confidence,
+                reason: f.reason,
+                question: f.question,
+              })),
             }),
           },
           1,
@@ -730,7 +750,7 @@ export default function InterviewRoom({
       }
       setPhase("complete");
     },
-    [roleTitle, jdText, sessionId, candidateName, email, proctoring.flags.length, proctoring.integrityScore],
+    [roleTitle, jdText, sessionId, candidateName, email, proctoring.integrityScore, getFlagLog],
   );
 
   const applyTimeBudget = useCallback((budget: TurnResponse["time_budget"]) => {

@@ -337,21 +337,34 @@ DETECTION_FLAGS = frozenset({"no_face", "multi_face", "looking_away", "reading_d
 DETECTION_PENALTY_CAP = 30
 
 
-def flag_deduction(flags) -> int:
+def flag_points(flags) -> list[int]:
+    """Points each flag takes off, in order, after the same caps as
+    flag_deduction (so the report can show what every flag cost)."""
     taken: dict = {}
+    points: list[int] = []
     for flag in flags:
-        penalty = PENALTY_MAP.get(flag.type, 5)
-        cap = PENALTY_CAP.get(flag.type)
-        if cap is not None:
-            penalty = max(0, min(penalty, cap - taken.get(flag.type, 0)))
-        if flag.type in DETECTION_FLAGS:
-            detected = sum(v for k, v in taken.items() if k in DETECTION_FLAGS)
-            penalty = max(0, min(penalty, DETECTION_PENALTY_CAP - detected))
-        if flag.type in EYE_FLAGS:
-            eyes = sum(v for k, v in taken.items() if k in EYE_FLAGS)
-            penalty = max(0, min(penalty, EYE_PENALTY_CAP - eyes))
-        taken[flag.type] = taken.get(flag.type, 0) + penalty
-    return sum(taken.values())
+        before = sum(taken.values())
+        _apply_flag(taken, flag.type)
+        points.append(sum(taken.values()) - before)
+    return points
+
+
+def _apply_flag(taken: dict, flag_type: str) -> None:
+    penalty = PENALTY_MAP.get(flag_type, 5)
+    cap = PENALTY_CAP.get(flag_type)
+    if cap is not None:
+        penalty = max(0, min(penalty, cap - taken.get(flag_type, 0)))
+    if flag_type in DETECTION_FLAGS:
+        detected = sum(v for k, v in taken.items() if k in DETECTION_FLAGS)
+        penalty = max(0, min(penalty, DETECTION_PENALTY_CAP - detected))
+    if flag_type in EYE_FLAGS:
+        eyes = sum(v for k, v in taken.items() if k in EYE_FLAGS)
+        penalty = max(0, min(penalty, EYE_PENALTY_CAP - eyes))
+    taken[flag_type] = taken.get(flag_type, 0) + penalty
+
+
+def flag_deduction(flags) -> int:
+    return sum(flag_points(flags))
 
 
 @router.post("/proctor/telemetry")

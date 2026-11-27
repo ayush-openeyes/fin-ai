@@ -412,3 +412,79 @@ def test_end_to_end_custom_questions_welcome_and_qa_report(env, monkeypatch):
     pairs = [(t[i]["text"], t[i + 1]["text"]) for i in range(0, len(t) - 1, 2)]
     assert (hr_qs[1], "30 days.") in pairs
     assert all(t[i]["role"] == "interviewer" and t[i + 1]["role"] == "candidate" for i in range(0, len(t) - 1, 2))
+
+
+def test_report_keeps_every_proctoring_flag_with_confidence_and_reason(env, monkeypatch):
+    iv = _schedule_ai(env, monkeypatch)
+    sid = iv["screening_session_id"]
+    c = env["client"]
+    s = env["Session"]()
+    interview_transcript.record_start(s, sid, "Welcome.")
+    s.close()
+    monkeypatch.setattr(interview_api, "generate_evaluation", lambda *a, **k: {
+        "communication_score": 70, "relevance_score": 70, "confidence_score": 70, "overall_score": 70,
+        "recommendation": "Hire", "summary": "Fine.", "strengths": [], "areas_for_improvement": [],
+        "matched_skills": [], "missing_skills": []})
+    flags = [
+        {"type": "tab_switch", "offset_ms": 95000, "duration_ms": 12400, "confidence": 99,
+         "reason": "The interview tab was hidden", "question": 2},
+        {"type": "multi_face", "offset_ms": 30000, "duration_ms": 4100, "confidence": 81,
+         "reason": "2 faces in view for 4.1 s; the second face is 46% the size of the main one", "question": 1},
+    ] + [{"type": "looking_away", "offset_ms": 100000 + i * 31000, "duration_ms": 6000, "confidence": 60,
+          "reason": "Head turned sideways", "question": 3} for i in range(4)]
+    h = [{"role": "interviewer", "text": "Welcome."}, {"role": "candidate", "text": "Hi."}]
+    r = c.post("/api/v1/interview/evaluate", json={
+        "history": h, "session_id": sid, "proctor_flags_count": 3, "integrity_score": 75, "proctor_flags": flags})
+    assert r.status_code == 200, r.text
+    assert r.json()["proctor_summary"]["total_flags"] == 6
+
+    rep = c.get(f"/api/v1/recruitment/applications/{env['app_id']}/interviews/{iv['id']}/report").json()
+    cr = rep["client_reported"]
+    rows = cr["proctor_flags"]
+    # Oldest first, nothing dropped, the full log's count wins over the live panel's.
+    assert [f["type"] for f in rows] == ["multi_face", "tab_switch"] + ["looking_away"] * 4
+    assert cr["proctor_flags_count"] == 6
+    assert rows[0] == {"type": "multi_face", "offset_sec": 30.0, "duration_sec": 4.1, "confidence": 81,
+                       "reason": "2 faces in view for 4.1 s; the second face is 46% the size of the main one",
+                       "question": 1, "points": 10}
+    assert rows[1]["points"] == 5 and rows[1]["question"] == 2
+    # Looking away is capped at 10 points however often it happens.
+    assert [f["points"] for f in rows[2:]] == [5, 5, 0, 0]
+    summary = cr["proctor_summary"]
+    assert summary["points_deducted"] == 25 and summary["integrity_score"] == 75
+    assert summary["high_confidence_flags"] == 2
+    # Most costly first; ties broken by how often it happened.
+    assert [t["type"] for t in summary["by_type"]] == ["looking_away", "multi_face", "tab_switch"]
+    assert summary["by_type"][1] == {"type": "multi_face", "count": 1, "points": 10, "avg_confidence": 81}
+    assert summary["by_type"][0]["count"] == 4 and summary["by_type"][0]["points"] == 10
+
+
+def test_report_without_flag_details_still_works(env, monkeypatch):
+    # Older browsers send only the count: the report has no detail, no error.
+    iv = _schedule_ai(env, monkeypatch)
+    sid = iv["screening_session_id"]
+    s = env["Session"]()
+    interview_transcript.record_start(s, sid, "Welcome.")
+    s.close()
+    monkeypatch.setattr(interview_api, "generate_evaluation", lambda *a, **k: {
+        "overall_score": 60, "recommendation": "Lean Hire", "summary": "Ok.", "strengths": [],
+        "areas_for_improvement": [], "matched_skills": [], "missing_skills": []})
+    h = [{"role": "interviewer", "text": "Welcome."}, {"role": "candidate", "text": "Hi."}]
+    r = env["client"].post("/api/v1/interview/evaluate",
+                           json={"history": h, "session_id": sid, "proctor_flags_count": 2, "integrity_score": 90})
+    assert r.status_code == 200, r.text
+    rep = env["client"].get(f"/api/v1/recruitment/applications/{env['app_id']}/interviews/{iv['id']}/report").json()
+    assert rep["client_reported"]["proctor_flags"] == [] and rep["client_reported"]["proctor_summary"] is None
+    assert rep["client_reported"]["proctor_flags_count"] == 2
+
+
+def test_proctor_flag_input_is_bounded(env, monkeypatch):
+    iv = _schedule_ai(env, monkeypatch)
+    sid = iv["screening_session_id"]
+    h = [{"role": "interviewer", "text": "Welcome."}, {"role": "candidate", "text": "Hi."}]
+    bad = {"type": "tab_switch", "offset_ms": 1, "confidence": 150, "reason": "x"}
+    r = env["client"].post("/api/v1/interview/evaluate", json={"history": h, "session_id": sid, "proctor_flags": [bad]})
+    assert r.status_code == 422
+    long_reason = {"type": "tab_switch", "offset_ms": 1, "confidence": 50, "reason": "x" * 301}
+    r = env["client"].post("/api/v1/interview/evaluate", json={"history": h, "session_id": sid, "proctor_flags": [long_reason]})
+    assert r.status_code == 422

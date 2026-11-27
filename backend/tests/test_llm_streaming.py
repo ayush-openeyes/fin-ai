@@ -70,6 +70,63 @@ def test_buffer_ignores_empty_chunks():
     assert list(c.feed("")) == [] and list(c.flush()) == []
 
 
+# ── Gapless ramp (each chunk at most RAMP_FACTOR x the one before) ──────
+
+from app.services.speech_formatter import RAMP_FACTOR, RAMP_MIN_CHARS, speech_chunks
+
+
+def _assert_ramp(chunks):
+    for prev, cur in zip(chunks, chunks[1:]):
+        assert len(cur) <= max(RAMP_MIN_CHARS, int(len(prev) * RAMP_FACTOR)), (prev, cur)
+
+
+def test_short_opener_is_not_followed_by_a_much_longer_chunk():
+    # Measured live: "Thanks for sharing that." (1.5 s) then the whole
+    # question (5.9 s, 2.3-3.2 s to synthesize) left up to 1.7 s of silence.
+    text = ("Thanks for sharing that. Could you walk me through a recent project where you had to debug "
+            "a difficult production issue? What steps did you take to find the root cause, and what "
+            "would you do differently next time?")
+    chunks = speech_chunks(text)
+    assert chunks[0] == "Thanks for sharing that."
+    assert chunks[1] == "Could you walk me through a recent project"
+    assert chunks[2] == "where you had to debug a difficult production issue?"
+    _assert_ramp(chunks)
+    assert " ".join(chunks) == text   # nothing lost, nothing reordered
+
+
+@pytest.mark.parametrize("size", [1, 4, 9])
+def test_ramp_holds_when_streamed_token_by_token(size):
+    text = ("Great. I will ask you a few questions about your experience, your skills and the way you "
+            "approach problems, and you can take your time with each answer.")
+    chunks = chunk_stream(feed_tokens(text, size))
+    _assert_ramp(chunks)
+    assert " ".join(chunks) == text
+
+
+def test_long_first_sentence_without_commas_splits_at_a_natural_pause():
+    # "Okay." merges into the question; with no comma the whole 150-char
+    # sentence used to be the first chunk (2-3 s before the first word).
+    text = ("Okay. How do you decide which test cases to automate first when you join a project that has "
+            "no automation at all and a release coming up in two weeks?")
+    chunks = speech_chunks(text)
+    assert len(chunks[0]) <= 110 and len(chunks) == 2
+    assert chunks[1].split()[0] in {"when", "that", "and", "in", "to"}
+    assert " ".join(chunks) == text
+
+
+def test_ramp_never_cuts_mid_phrase_or_leaves_slivers():
+    # No pause word in range: left whole rather than cut mid-phrase.
+    text = "Hello there. Supercalifragilisticexpialidocious antidisestablishmentarianism pneumonoultramicroscopic."
+    assert speech_chunks(text) == ["Hello there.", text[len("Hello there. "):]]
+    for chunk in speech_chunks("Thanks for that. " + "Could you explain the design you chose for it and why? " * 3):
+        assert len(chunk) >= 15
+
+
+def test_short_replies_are_unchanged():
+    assert speech_chunks("Thank you.") == ["Thank you."]
+    assert speech_chunks("Great. Tell me about yourself.") == ["Great. Tell me about yourself."]
+
+
 # ── Provider streaming (llm_stream.stream_text) ─────────────────────────
 
 class FakeKey:

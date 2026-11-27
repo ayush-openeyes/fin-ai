@@ -22,6 +22,7 @@ import AudioIntegrity from "@/app/(products)/screening-agent/_components/AudioIn
 import ScreenIntegrity from "@/app/(products)/screening-agent/_components/ScreenIntegrity";
 import InterviewRecordings from "@/app/(products)/screening-agent/_components/InterviewRecordings";
 import BehavioralAnalysis from "@/app/(products)/screening-agent/_components/BehavioralAnalysis";
+import { ProctoringFlags } from "@/components/interview/ProctoringFlags";
 import { EmptyNote, InfoRow, Panel, StatusDot, Tag, btnPrimary, btnSecondary, inputCls, labelCls, type Tone } from "./_ui";
 
 const MODES: { id: InterviewMode; label: string; icon: React.ComponentType<{ className?: string }>; hint: string }[] = [
@@ -618,6 +619,13 @@ function ReportView({ report }: { report: InterviewReport }) {
           <InfoRow label="Interview ID"><span className="font-mono text-xs">{interview.id.slice(0, 8)}</span></InfoRow>
         </dl>
       </section>
+      {report.client_reported && (
+        <ProctoringFlags
+          flags={report.client_reported.proctor_flags}
+          summary={report.client_reported.proctor_summary}
+          clientScore={report.client_reported.integrity_score}
+        />
+      )}
       {interview.mode === "ai_screening" && interview.screening_session_id && (
         <>
           <AudioIntegrity sessionId={interview.screening_session_id} />
