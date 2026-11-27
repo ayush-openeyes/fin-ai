@@ -42,6 +42,8 @@ export function useRecruitment(): RecruitmentContextValue {
 
 type Loaded = { me: Me } | { error: string } | null;
 
+const ROLE_CHECK_MS = 10_000;
+
 function NavLink({
   href,
   active,
@@ -97,6 +99,43 @@ function ShellContent({ children }: { children: React.ReactNode }) {
       cancelled = true;
     };
   }, [attempt]);
+
+  // A role changed on the OpenEyes admin console reaches Fin AI's database at
+  // once (it is pushed), and the API checks the role on every request — but
+  // this shell read `me` only when it mounted. Re-read it every
+  // ROLE_CHECK_MS and when the tab comes back into view; when the role or
+  // permissions moved, swap them in (tabs and buttons follow) and have the
+  // page reload its data under the new role. No sign-out needed.
+  const currentMe = loaded && "me" in loaded ? loaded.me : null;
+  useEffect(() => {
+    if (!currentMe) return;
+    const signature = (m: Me) => `${m.role}|${[...m.permissions].sort().join(",")}`;
+    const known = signature(currentMe);
+    let inFlight = false;
+    const check = () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      getMe()
+        .then((me) => {
+          if (signature(me) === known) return;
+          setLoaded({ me });
+          setRefreshCount((n) => n + 1);
+        })
+        .catch(() => undefined) // offline or restarting: next tick tries again
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    const timer = window.setInterval(check, ROLE_CHECK_MS);
+    const onVisible = () => !document.hidden && check();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", check);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", check);
+    };
+  }, [currentMe]);
 
   const handleSeedDemo = async () => {
     setSeeding(true);

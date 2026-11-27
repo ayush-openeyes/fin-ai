@@ -153,6 +153,11 @@ class Settings(BaseSettings):
     # typo or a config rollback can never lock the real admin out.
     HR_ADMIN_EMAILS: str = ""
 
+    # Shared with the OpenEyes admin console (its APP_ROLE_PUSH_SECRET): lets
+    # it push per-app role changes to POST /api/v1/auth/admin-console-role.
+    # Empty = that endpoint refuses everything.
+    APP_ROLE_PUSH_SECRET: str = ""
+
     DATABASE_URL: str = "sqlite:///./policy_engine.db"
 
     REDIS_URL: str = "redis://localhost:6379/0"

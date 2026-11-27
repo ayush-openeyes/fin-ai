@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
-from ..services import keycloak_service
+from ..services import admin_console_role, keycloak_service
 from .. import models
 
 logger = logging.getLogger(__name__)
@@ -118,6 +118,9 @@ def google_login(payload: GoogleLoginRequest, db: Session = Depends(get_db)):
     if email in admin_emails and user.role != models.HR_ADMIN:
         user.role = models.HR_ADMIN
         logger.info("[Auth] %s promoted to hr_admin via HR_ADMIN_EMAILS", email)
+    # A role an administrator picked for Fin AI on the admin console wins.
+    if admin_console_role.apply(user):
+        logger.info("[Auth] %s given role %s by the admin console", email, user.role)
     db.commit()
 
     unique_user_count = db.query(models.User).count()
@@ -233,6 +236,9 @@ def keycloak_callback(
     if email in admin_emails and user.role != models.HR_ADMIN:
         user.role = models.HR_ADMIN
         logger.info("[Auth] %s promoted to hr_admin via HR_ADMIN_EMAILS", email)
+    # A role an administrator picked for Fin AI on the admin console wins.
+    if admin_console_role.apply(user):
+        logger.info("[Auth] %s given role %s by the admin console", email, user.role)
     db.commit()
 
     fragment = urlencode({
@@ -245,6 +251,45 @@ def keycloak_callback(
     resp = RedirectResponse(_frontend_url("/auth/callback#" + fragment), status_code=302)
     resp.delete_cookie(_KC_STATE_COOKIE, path="/")
     return resp
+
+
+class AdminConsoleRoleIn(BaseModel):
+    email: str
+    role: Optional[str] = None
+
+
+@router.post("/admin-console-role")
+def admin_console_role_push(payload: AdminConsoleRoleIn, request: Request, db: Session = Depends(get_db)):
+    """Receives a per-app role change from the OpenEyes admin console.
+
+    Server-to-server only: the console calls the published port on the host's
+    loopback. Requires the shared APP_ROLE_PUSH_SECRET, and refuses anything
+    nginx forwarded (it always adds X-Forwarded-For / X-Real-IP), so this is
+    not usable from the public site even with the secret.
+    """
+    secret = settings.APP_ROLE_PUSH_SECRET
+    given = request.headers.get("x-app-role-secret", "")
+    if not secret or not secrets.compare_digest(given.encode(), secret.encode()):
+        raise HTTPException(status_code=403, detail="forbidden")
+    if request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip"):
+        raise HTTPException(status_code=403, detail="forbidden")
+
+    email = payload.email.strip().lower()
+    role = payload.role or None
+    if not email:
+        raise HTTPException(status_code=400, detail="email is required")
+    if role is not None and role not in admin_console_role.ROLES:
+        raise HTTPException(status_code=400, detail=f"role must be one of {sorted(admin_console_role.ROLES)}")
+
+    admin_console_role.set_pinned_role(email, role)
+    user = db.query(models.User).filter(models.User.email == email).first()
+    applied = False
+    if user is not None and role is not None and user.role != role:
+        user.role = role
+        db.commit()
+        applied = True
+    logger.info("[Auth] admin console set %s -> %s (user row updated: %s)", email, role, applied)
+    return {"email": email, "role": role, "userUpdated": applied}
 
 
 @router.get("/kc/logout")
