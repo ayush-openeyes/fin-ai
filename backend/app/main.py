@@ -343,6 +343,12 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
+# HR-only salaries (FIELD_OWNER_KEYS): binds the signed-in person's OpenBao token from the
+# finai_kms cookie to the request; inactive until get_current_user confirms the same user.
+from .field_crypto import KmsCallerMiddleware  # noqa: E402
+
+app.add_middleware(KmsCallerMiddleware)
+
 cors_origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
 
 # Every Vercel deployment (production and each PR/branch preview) gets its own

@@ -2,7 +2,7 @@ from sqlalchemy import Boolean, Column, LargeBinary, String, Integer, DateTime, 
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from .database import Base
-from .field_crypto import HR_COMP, enc
+from .field_crypto import HR_COMP, enc, salary_field  # noqa: F401  (HR_COMP kept for importers)
 
 # ── Recruitment RBAC roles (User.role) ───────────────────────────────────
 # Kept here rather than in api/deps.py so the model layer, the service layer
@@ -1057,7 +1057,7 @@ class Offer(Base):
     status = Column(String, nullable=False, default="draft", index=True)  # draft | sent | accepted | rejected | rescinded
     _salary_plain = Column("salary", Float, nullable=True)
     salary_enc = Column(LargeBinary, nullable=True)
-    salary_secure = enc.encrypted_field("salary_enc", kind="json", domain=HR_COMP)
+    salary_secure = salary_field("salary_enc")  # HR-only once FIELD_OWNER_KEYS is on
     salary = enc.transitional_field("_salary_plain", "salary_secure")
     currency = Column(String, nullable=False, default="USD")
     equity = Column(String, nullable=True)

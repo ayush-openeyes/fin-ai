@@ -16,6 +16,7 @@ from ..config import settings
 from ..database import get_db
 from ..services import admin_console_role, keycloak_service
 from .. import models
+from .. import field_crypto
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +251,20 @@ def keycloak_callback(
     })
     resp = RedirectResponse(_frontend_url("/auth/callback#" + fragment), status_code=302)
     resp.delete_cookie(_KC_STATE_COOKIE, path="/")
+    # HR-only salaries (FIELD_OWNER_KEYS): people whose Keycloak token carries hr or
+    # superadmin get an OpenBao token, sealed in an httpOnly cookie bound to their user id.
+    # Everyone else gets no cookie and sees salaries as locked.
+    kms_session = field_crypto.kms_sign_in(tokens.get("access_token"), user)
+    field_crypto.kms_sign_out(request.cookies.get(field_crypto.KMS_COOKIE))
+    if kms_session:
+        resp.set_cookie(
+            field_crypto.KMS_COOKIE,
+            field_crypto.seal_kms_cookie(kms_session["token"], user.id, kms_session["ttl"]),
+            max_age=int(kms_session["ttl"]), httponly=True, samesite="lax", path="/",
+            secure=settings.FINAI_PUBLIC_URL.startswith("https://"),
+        )
+    else:
+        resp.delete_cookie(field_crypto.KMS_COOKIE, path="/")
     return resp
 
 

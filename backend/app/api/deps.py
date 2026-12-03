@@ -39,6 +39,7 @@ def _decode_token(token: str) -> dict:
 
 import uuid
 from ..config import settings
+from .. import field_crypto
 
 
 def _get_dev_user(db: Session) -> "models.User":
@@ -74,6 +75,7 @@ def get_current_user(
         claims = _decode_token(credentials.credentials)
         user = db.query(models.User).filter(models.User.id == claims.get("sub")).first()
         if user is not None:
+            field_crypto.confirm_caller(user.id)  # HR-only salaries: the cookie must be this user's
             return user
     except HTTPException:
         if settings.ENVIRONMENT == "development":

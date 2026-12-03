@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..config import settings
 from ..database import get_db
+from ..field_crypto import is_locked as _field_is_locked
 from ..models import Application, CallRecord, Candidate, CandidateActivity, ResumeBatch, ResumeUpload, Role, User, WhatsAppMessage
 from ..rate_limit import limiter
 from ..services import recruitment_service as rs
@@ -33,6 +34,12 @@ from . import hiring_ownership as ownership
 from .deps import get_current_user, require_role
 
 logger = logging.getLogger(__name__)
+
+
+def salary_is_locked(offer) -> bool:
+    """The offer has a salary the current caller may not read (HR-only, FIELD_OWNER_KEYS)."""
+    return _field_is_locked(offer, "salary_secure")
+
 
 router = APIRouter(prefix="/recruitment", tags=["recruitment"])
 
@@ -706,7 +713,7 @@ def application_360(
         .all()
     )
     offers = [{
-        "id": o.id, "status": o.status, "salary": o.salary, "currency": o.currency,
+        "id": o.id, "status": o.status, "salary": o.salary, "salary_locked": salary_is_locked(o), "currency": o.currency,
         "equity": o.equity, "role_title": o.role_title, "start_date": o.start_date,
         "expiry_date": o.expiry_date, "notes": o.notes, "created_at": _iso(o.created_at),
     } for o in offer_rows]
@@ -1612,13 +1619,14 @@ def create_offer(
         except Exception:
             pass
 
-    salary_text = f"{offer.currency} {offer.salary:,.0f}" if offer.salary else "Unspecified"
+    # The amount is never copied into the activity feed: its summary and payload are plain
+    # columns that every viewer of the candidate (and the database) can read.
     rs.record_activity(
         db, candidate_id=cand.id, application_id=app.id, job_id=app.job_id,
         event_type="candidate.offer_created", actor_type=rs.ACTOR_HR,
         actor_user_id=user.id,
-        summary=f"Offer created: {offer.role_title or 'Role'} ({salary_text})",
-        payload={"offer_id": offer_id, "salary": offer.salary, "status": offer.status},
+        summary=f"Offer created: {offer.role_title or 'Role'}",
+        payload={"offer_id": offer_id, "status": offer.status},
         dedupe_key=f"offer_create:{offer_id}",
     )
     db.commit()
@@ -1629,7 +1637,8 @@ def create_offer(
         "application_id": offer.application_id,
         "candidate_id": offer.candidate_id,
         "status": offer.status,
-        "salary": offer.salary,
+        "salary": body.salary,
+        "salary_locked": False,
         "currency": offer.currency,
         "equity": offer.equity,
         "role_title": offer.role_title,
@@ -1652,7 +1661,7 @@ def list_offers(
     return {
         "items": [{
             "id": o.id, "application_id": o.application_id, "status": o.status,
-            "salary": o.salary, "currency": o.currency, "equity": o.equity,
+            "salary": o.salary, "salary_locked": salary_is_locked(o), "currency": o.currency, "equity": o.equity,
             "role_title": o.role_title, "start_date": o.start_date,
             "expiry_date": o.expiry_date, "notes": o.notes, "created_at": _iso(o.created_at),
         } for o in offers]
@@ -1706,7 +1715,7 @@ def update_offer(
 
     return {
         "id": offer.id, "application_id": offer.application_id, "status": offer.status,
-        "salary": offer.salary, "currency": offer.currency, "equity": offer.equity,
+        "salary": offer.salary, "salary_locked": salary_is_locked(offer), "currency": offer.currency, "equity": offer.equity,
         "role_title": offer.role_title, "start_date": offer.start_date,
         "expiry_date": offer.expiry_date, "notes": offer.notes, "created_at": _iso(offer.created_at),
     }

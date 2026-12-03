@@ -451,7 +451,7 @@ function OffersTab({ data, onReload }: { data: Application360; onReload: () => v
                 <p className="text-[13px] font-medium text-zinc-900">{o.role_title || "Offer"}</p>
                 <p className="text-xs text-zinc-500">
                   {[
-                    formatSalary(o) ? `${formatSalary(o)} / year` : "Salary not specified",
+                    o.salary_locked ? "Salary visible to HR only" : formatSalary(o) ? `${formatSalary(o)} / year` : "Salary not specified",
                     o.equity,
                     o.start_date && `Starts ${o.start_date}`,
                   ].filter(Boolean).join(" · ")}

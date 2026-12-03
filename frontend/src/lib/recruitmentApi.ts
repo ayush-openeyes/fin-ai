@@ -356,6 +356,8 @@ export interface OfferInfo {
   application_id: string;
   status: "draft" | "sent" | "accepted" | "rejected" | "rescinded";
   salary: number | null;
+  /** True when there is a salary but only HR (realm role hr/superadmin) may read it. */
+  salary_locked?: boolean;
   currency: string;
   equity: string | null;
   role_title: string | null;
