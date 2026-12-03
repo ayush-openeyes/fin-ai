@@ -1,8 +1,10 @@
 # Field encryption (oe-crypto) for the finai-testing stack. Use together with the UAT file:
-#   FINAI_FIELD_ENCRYPTION_MODE=dual OE_KMS_ROLE_ID=<role id> \
+#   FINAI_FIELD_ENCRYPTION_MODE=dual OE_KMS_ROLE_ID=<role id> [FINAI_FIELD_OWNER_KEYS=true] \
 #     docker compose -f docker-compose.uat.yml -f docker-compose.uat.encryption.yml up -d backend celery-worker
 # Needs: the oe-crypto checkout, the testing OpenBao container `oe-openbao` on the external
 # `oe-kms` network, and fin-ai's AppRole secret in /etc/oe-crypto/fin-ai (oe-crypto/docs/TESTING_KMS.md).
+# Put FINAI_FIELD_ENCRYPTION_MODE / OE_KMS_ROLE_ID / FINAI_FIELD_OWNER_KEYS in this stack's .env so a
+# plain redeploy keeps them: without them the stack comes up with encryption OFF.
 x-field-encryption: &field-encryption
   environment:
     FIELD_ENCRYPTION_MODE: ${FINAI_FIELD_ENCRYPTION_MODE:-off}
@@ -11,6 +13,9 @@ x-field-encryption: &field-encryption
     OE_KMS_ROLE_ID: ${OE_KMS_ROLE_ID:-}
     OE_KMS_SECRET_ID_FILE: /run/oe-crypto/oe_kms_secret_id
     OE_KMS_CACERT: /run/oe-crypto-ca/ca.pem
+    # HR-only offer salaries (docs/OWNER_BOUND_KEYS.md): off unless set, e.g. in this stack's .env.
+    FIELD_OWNER_KEYS: ${FINAI_FIELD_OWNER_KEYS:-false}
+    OE_KMS_JWT_MOUNT: ${OE_KMS_JWT_MOUNT:-jwt-test}
     PYTHONPATH: /opt/oe-crypto
   volumes:
     - /srv/testing/internals/oe-crypto/python/src:/opt/oe-crypto:ro
