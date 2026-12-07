@@ -758,8 +758,14 @@ def apply_event(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
         db.commit()
         return {"status": "ok", **result}
 
+    rematch_role: Optional[str] = None
+    requirement_before = ""
     if event_type == contract.EVENT_JOB_UPSERTED:
+        job_link = _job_link(db, org_id, data.get("job") or {})
+        existing_role = db.get(Role, job_link.local_id) if job_link else None
+        requirement_before = rs.build_requirement_text(existing_role) if existing_role else ""
         role = upsert_job(db, org_id, data.get("job") or {}, version=_version(data))
+        rematch_role = role.id
         outcome: Dict[str, Any] = {"status": "ok", "job_id": role.id}
     elif event_type == contract.EVENT_APPLICATION_STAGE:
         outcome = {"status": mirror_stage(db, org_id, data, event_id)}
@@ -775,4 +781,20 @@ def apply_event(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
     except IntegrityError:
         db.rollback()
         return {"status": "duplicate"}
+    if rematch_role is not None:
+        # A job that just got (or changed) its description: match the resumes
+        # that were analysed without one. Best effort; the event is applied.
+        from ...api.recruitment import rematch_job_if_described
+        try:
+            outcome["rematched"] = rematch_job_if_described(db, rematch_role, requirement_before)
+        except Exception:
+            db.rollback()
+            logger.warning("[ingenium] re-match after job update failed for role %s", rematch_role, exc_info=True)
     return outcome
+
+
+def _job_link(db: Session, org_id: int, job: Dict[str, Any]):
+    try:
+        return get_link(db, LINK_JOB, org_id, int(job["id"]))
+    except (KeyError, TypeError, ValueError):
+        return None  # upsert_job rejects it with a proper message

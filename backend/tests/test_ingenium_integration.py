@@ -1079,3 +1079,100 @@ def test_jd_questions_fall_back_when_the_model_fails(client, bridge_on, monkeypa
 
 def test_jd_questions_need_an_enabled_organization(client, bridge_on):
     assert _ask_jd(client, {"job_title": "X"}, org=ORG + 1).status_code == 404
+
+
+# ── Re-match once a job gets its description ─────────────────────────────
+
+NO_JD = "This job has no description to match against."
+
+
+def _unmatched_application(db, external_job_id=11, scored=False):
+    """An Ingenium job synced with only a title, and a resume Fin AI analysed
+    for it: parsed, but never matched because there was no JD."""
+    role = models.Role(id=str(uuid.uuid4()), title=f"Sr. QA {external_job_id}", status="open")
+    cand = models.Candidate(id=str(uuid.uuid4()), name="Dana Lee", skills=["Selenium", "Python"],
+                            experience_text="4 Years", summary="QA engineer", resume_text="Dana Lee, QA ...")
+    db.add_all([role, cand])
+    db.flush()
+    prov = {"ats_score": {"status": "computed", "source": "llm"},
+            "match_score": {"status": "not_computed", "source": None, "reason": NO_JD}}
+    if scored:
+        prov["match_score"] = {"status": "computed", "source": "llm"}
+    app = models.Application(
+        id=str(uuid.uuid4()), candidate_id=cand.id, job_id=role.id, stage=models.STAGE_APPLIED,
+        ats_score=70, match_score=55 if scored else None, score_provenance=prov,
+        analysis_status="completed" if scored else "partial",
+    )
+    db.add(app)
+    db.add(IngeniumLink(entity_type=LINK_JOB, external_org_id=ORG, external_id=external_job_id, local_id=role.id))
+    db.commit()
+    return role.id, app.id
+
+
+def _queued(monkeypatch):
+    from app import worker
+
+    sent = []
+    monkeypatch.setattr(worker.rematch_application_task, "delay", lambda app_id: sent.append(app_id))
+    return sent
+
+
+def test_job_getting_a_description_rematches_unscored_applications(client, bridge_on, db_factory, monkeypatch):
+    db = db_factory()
+    _, app_id = _unmatched_application(db)
+    _, scored_id = _unmatched_application(db, external_job_id=12, scored=True)
+    db.close()
+    sent = _queued(monkeypatch)
+
+    assert post(client, job_event(job_id=11, title="Sr. QA 11")).json()["rematched"] == 1
+    assert sent == [app_id]
+    # The same description again changes nothing, so nothing is re-queued.
+    assert post(client, job_event(job_id=11, title="Sr. QA 11")).json()["rematched"] == 0
+    # An application that already has a score is never re-scored by a JD edit.
+    post(client, job_event(job_id=12, title="Sr. QA 12"))
+    assert scored_id not in sent
+
+
+def test_job_still_without_description_queues_nothing(client, bridge_on, db_factory, monkeypatch):
+    db = db_factory()
+    _unmatched_application(db)
+    db.close()
+    sent = _queued(monkeypatch)
+    event = job_event(job_id=11, title="Sr. QA 11")
+    event["data"]["job"].update(description="", requirements=[])
+    assert post(client, event).json()["rematched"] == 0
+    assert sent == []
+
+
+def test_rematch_fills_the_three_tiles_and_tells_ingenium(db_factory, monkeypatch):
+    from app.services import hiring_service
+    from app.services import recruitment_service as rs
+
+    db = db_factory()
+    role_id, app_id = _unmatched_application(db)
+    role = db.get(models.Role, role_id)
+    role.jd_text = "Senior QA. Requirements:\n- Selenium\n- Java"
+    db.commit()
+    seen = {}
+
+    def fake_match(profile, requirement, title, trace_id=None):
+        seen.update(profile=profile, requirement=requirement)
+        return {"match_score": 78, "recommendation": "Shortlist",
+                "matched_skills": ["Selenium"], "missing_skills": ["Java"]}
+
+    monkeypatch.setattr(hiring_service, "match_candidate_to_requirement", fake_match)
+    assert rs.rematch_application(db, app_id)["outcome"] == "matched"
+
+    app = db.get(models.Application, app_id)
+    assert (app.match_score, app.recommendation) == (78, "Shortlist")
+    assert (app.matched_skills, app.missing_skills, app.skill_match_score) == (["Selenium"], ["Java"], 50)
+    assert rs.score_view(app, "match_score")["value"] == 78
+    assert app.score_provenance["ats_score"]["status"] == "computed"  # left as it was
+    assert app.analysis_status == "completed"
+    assert seen["profile"]["skills"] == ["Selenium", "Python"] and "Selenium" in seen["requirement"]
+    activity = db.query(models.CandidateActivity).filter_by(
+        application_id=app_id, event_type="candidate.analysis_completed").one()
+    assert "78%" in activity.summary  # forwarded to Ingenium by the relay like any activity
+    # Idempotent: a duplicate task finds it already matched and does nothing.
+    assert rs.rematch_application(db, app_id)["outcome"] == "skipped"
+    db.close()

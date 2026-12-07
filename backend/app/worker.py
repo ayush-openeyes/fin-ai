@@ -455,6 +455,35 @@ def process_resume_task(self, upload_id: str):
         db.close()
 
 
+def execute_rematch_application(application_id: str, task_id: str = None):
+    """JD match only, for an application analysed before its job had a
+    description (services/recruitment_service.py::rematch_application)."""
+    from .database import SessionLocal
+    from .services import recruitment_service
+
+    db = SessionLocal()
+    try:
+        result = recruitment_service.rematch_application(db, application_id)
+        logger.info("[recruitment] task_id=%s application_id=%s rematch -> %s",
+                    task_id or "local", application_id, result.get("outcome"))
+        return result
+    finally:
+        db.close()
+
+
+@celery_app.task(name="rematch_application", bind=True, max_retries=RESUME_MAX_RETRIES)
+def rematch_application_task(self, application_id: str):
+    task_id = getattr(getattr(self, "request", None), "id", None) or "celery"
+    attempt = getattr(getattr(self, "request", None), "retries", 0)
+    try:
+        return execute_rematch_application(application_id, task_id=task_id)
+    except Exception as e:
+        if attempt >= self.max_retries:
+            logger.error("[recruitment] task_id=%s application_id=%s rematch FAILED: %s", task_id, application_id, e)
+            return {"outcome": "failed", "error": str(e)}
+        raise self.retry(exc=e, countdown=_ingestion_retry_countdown(attempt + 1))
+
+
 @celery_app.task(name="fraud_scan_application", bind=True, max_retries=2)
 def fraud_scan_application_task(self, application_id: str, scan_id: str):
     from .database import SessionLocal

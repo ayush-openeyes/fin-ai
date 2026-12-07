@@ -791,6 +791,13 @@ export default function CandidateDetailPage() {
           <Metric label="Requirements met" value={reqTotal ? `${matched.length} / ${reqTotal}` : "—"} hint="Required skills found" />
           <Metric label="AI recommendation" value={application.analysis.recommendation || "—"} hint="HR makes the decision" />
         </div>
+        {matchVal === null && application.scores.match_score.reason && (
+          <p className="border-t border-zinc-100 px-5 py-2.5 text-[13px] text-zinc-500" data-testid="match-score-reason">
+            Not scored: {application.scores.match_score.reason}
+            {/no description/i.test(application.scores.match_score.reason) &&
+              " Add a description or requirements to the job; Fin AI scores this resume automatically once it has one."}
+          </p>
+        )}
       </section>
 
       {HIRING_EDITS_IN_FINAI && data.ingenium?.linked && can("decide") && (

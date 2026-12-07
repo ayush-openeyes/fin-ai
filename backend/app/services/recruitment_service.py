@@ -527,8 +527,24 @@ def build_score_update(
         out["ai_summary"] = summary
         prov["ai_summary"] = _prov(SCORE_COMPUTED, SOURCE_LLM)
 
-    # JD match
-    out.update(match_score=None, recommendation=None, matched_skills=[], missing_skills=[], skill_match_score=None)
+    match_out, match_prov = _match_score_update(match, match_skip_reason)
+    out.update(match_out)
+    prov.update(match_prov)
+    out["score_provenance"] = prov
+    out.update(_analysis_state(prov))
+    return out
+
+
+def _match_score_update(
+    match: Optional[Dict[str, Any]], match_skip_reason: Optional[str] = None
+) -> Tuple[Dict[str, Any], Dict[str, dict]]:
+    """The JD-match half of build_score_update: column values and provenance
+    for match_score, recommendation and the skill lists. Shared with
+    rematch_application, which re-runs only this half."""
+    prov: Dict[str, dict] = {}
+    out: Dict[str, Any] = dict(
+        match_score=None, recommendation=None, matched_skills=[], missing_skills=[], skill_match_score=None
+    )
     if match is None:
         reason = match_skip_reason or "Job matching was not run."
         prov["match_score"] = _prov(SCORE_NOT_COMPUTED, None, reason)
@@ -556,17 +572,17 @@ def build_score_update(
                 prov["skill_match_score"] = _prov(status, SOURCE_DERIVED)
             else:
                 prov["skill_match_score"] = _prov(SCORE_NOT_COMPUTED, None, "No skills to compare.")
+    return out, prov
 
-    out["score_provenance"] = prov
+
+def _analysis_state(prov: Dict[str, dict]) -> Dict[str, Any]:
+    """analysis_status / analysis_error implied by a provenance map."""
     trusted = [p["status"] for k, p in prov.items() if k in ("ats_score", "match_score")]
     if all(s == SCORE_NOT_COMPUTED for s in trusted):
-        out["analysis_status"], out["analysis_error"] = "failed", "AI analysis was unavailable for this resume."
-    elif any(s == SCORE_NOT_COMPUTED for s in trusted):
-        out["analysis_status"] = "partial"
-        out["analysis_error"] = "Some AI results could not be computed."
-    else:
-        out["analysis_status"], out["analysis_error"] = "completed", None
-    return out
+        return {"analysis_status": "failed", "analysis_error": "AI analysis was unavailable for this resume."}
+    if any(s == SCORE_NOT_COMPUTED for s in trusted):
+        return {"analysis_status": "partial", "analysis_error": "Some AI results could not be computed."}
+    return {"analysis_status": "completed", "analysis_error": None}
 
 
 def score_view(app: Application, key: str) -> Dict[str, Any]:
@@ -1077,6 +1093,97 @@ def _analysis_summary(app: Application) -> str:
     if app.analysis_status == "partial":
         bits.append("some AI results unavailable")
     return "AI analysis completed: " + ", ".join(bits)
+
+
+# ── Re-matching once a job gets its description ──────────────────────────
+# A resume analysed while its job had no JD (common for Ingenium jobs created
+# with just a title) is parsed but never matched, so the Resume Match Score,
+# Requirements met and AI recommendation stay empty. When the job's
+# requirement text changes, every such application is matched again
+# automatically; one already scored is left alone (re-scoring on a JD edit is
+# a separate decision).
+
+#: Analysis states that mean "the resume was processed", as opposed to
+#: not_requested / pending / running, which the normal pipeline still owns.
+_REMATCHABLE_STATES = ("completed", "partial", "failed")
+
+
+def _match_missing(app: Application) -> bool:
+    return (
+        app.analysis_status in _REMATCHABLE_STATES
+        and score_view(app, "match_score")["value"] is None
+    )
+
+
+def applications_awaiting_match(db: Session, job_id: str) -> List[str]:
+    """Ids of this job's applications whose resume was processed but never
+    matched against the JD, and that have resume text to match with."""
+    rows = (
+        db.query(Application, Candidate)
+        .join(Candidate, Candidate.id == Application.candidate_id)
+        .filter(
+            Application.job_id == job_id,
+            Application.analysis_status.in_(_REMATCHABLE_STATES),
+        )
+        .all()
+    )
+    # resume_text is an encrypted field, so it is checked here, not in SQL.
+    return [a.id for a, c in rows if _match_missing(a) and (c.resume_text or "").strip()]
+
+
+def rematch_application(db: Session, application_id: str) -> Dict[str, Any]:
+    """Run only the JD match for one already-processed application and store
+    the result. Idempotent: skips an application that has been matched since
+    it was queued, and its history entry is keyed on the requirement text."""
+    import hashlib
+
+    from . import hiring_service
+    from .llmops import trace_id_for
+
+    app = db.get(Application, application_id)
+    if app is None or not _match_missing(app):
+        db.rollback()
+        return {"outcome": "skipped", "reason": "not awaiting a match"}
+    job = db.get(Role, app.job_id)
+    candidate = db.get(Candidate, app.candidate_id)
+    requirement = build_requirement_text(job) if job is not None else ""
+    if not requirement or candidate is None or not (candidate.resume_text or "").strip():
+        db.rollback()
+        return {"outcome": "skipped", "reason": "no job description or no resume text"}
+    profile = {
+        "name": candidate.name, "experience": candidate.experience_text,
+        "skills": candidate.skills or [], "summary": candidate.summary, "ats_score": app.ats_score,
+    }
+    job_title = job.title
+    db.commit()  # end the read transaction; the LLM call below can take a while
+
+    match = hiring_service.match_candidate_to_requirement(
+        profile, requirement, job_title, trace_id=trace_id_for(f"rematch:{application_id}")
+    )
+
+    app = db.get(Application, application_id)
+    if app is None or not _match_missing(app):
+        db.rollback()
+        return {"outcome": "skipped", "reason": "matched meanwhile"}
+    match_out, match_prov = _match_score_update(match)
+    for column, value in match_out.items():
+        setattr(app, column, value)
+    prov = dict(app.score_provenance or {})
+    prov.update(match_prov)
+    app.score_provenance = prov
+    for column, value in _analysis_state(prov).items():
+        setattr(app, column, value)
+    digest = hashlib.sha256(requirement.encode("utf-8")).hexdigest()[:16]
+    record_activity(
+        db, candidate_id=app.candidate_id, application_id=app.id, job_id=app.job_id,
+        event_type="candidate.analysis_completed", actor_type=ACTOR_AI,
+        summary=_analysis_summary(app),
+        payload={"score_provenance": app.score_provenance, "analysis_status": app.analysis_status,
+                 "trigger": "job_description_updated"},
+        dedupe_key=f"analysis:{app.id}:rematch:{digest}",
+    )
+    db.commit()
+    return {"outcome": "matched", "match_score": app.match_score}
 
 
 def _apply_candidate_fields(row: Candidate, fields, email_key, name_key, phone_key, upload) -> None:

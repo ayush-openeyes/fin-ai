@@ -260,6 +260,7 @@ def update_job(job_id: str, body: JobPatch, db: Session = Depends(get_db), user:
     for field in ("must_have_skills", "preferred_skills"):
         if field in changes:
             changes[field] = changes[field] or []
+    requirement_before = rs.build_requirement_text(job)
     for field, value in changes.items():
         setattr(job, field, value)
     try:
@@ -267,6 +268,7 @@ def update_job(job_id: str, body: JobPatch, db: Session = Depends(get_db), user:
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="A job with this title already exists.")
+    rematch_job_if_described(db, job.id, requirement_before)
     db.refresh(job)
     return _job_out(job, rs.pipeline_counts(db, user, [job.id]).get(job.id))
 
@@ -343,6 +345,35 @@ def _dispatch(db: Session, upload: ResumeUpload, try_broker: bool = True) -> boo
 
     _resume_executor.submit(execute_process_resume, upload.id, task_id=fallback_id)
     return False
+
+
+def rematch_job_if_described(db: Session, job_id: str, requirement_before: str) -> int:
+    """Call after committing a job edit. If its requirement text changed and is
+    now non-empty, queue a JD match for every application of the job that was
+    analysed without one (it had no description then). Returns how many."""
+    from ..worker import execute_rematch_application, rematch_application_task
+
+    job = db.get(Role, job_id)
+    if job is None:
+        return 0
+    requirement = rs.build_requirement_text(job)
+    if not requirement or requirement == requirement_before:
+        return 0
+    app_ids = rs.applications_awaiting_match(db, job_id)
+    db.rollback()
+    broker_up = True
+    for app_id in app_ids:
+        if broker_up:
+            try:
+                rematch_application_task.delay(app_id)
+                continue
+            except Exception as exc:
+                broker_up = False  # each failed .delay() costs a connect timeout
+                logger.warning("[recruitment] Celery dispatch failed (%s); re-matching in-process", exc)
+        _resume_executor.submit(execute_rematch_application, app_id, task_id=f"local-{uuid.uuid4()}")
+    if app_ids:
+        logger.info("[recruitment] job %s got a description: re-matching %d application(s)", job_id, len(app_ids))
+    return len(app_ids)
 
 
 @router.post("/jobs/{job_id}/resumes")
